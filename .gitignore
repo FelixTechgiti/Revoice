@@ -64,4 +64,5 @@ device/gaishim/out/
 # Coverage artefacts — .coveragerc is checked in, its output is not.
 .coverage
 coverage.out
+coverage.json
 *.cover

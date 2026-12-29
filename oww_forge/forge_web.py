@@ -101,7 +101,7 @@ class Job:
             pgid = os.getpgid(self.proc.pid)
         except ProcessLookupError:
             return
-        self._note(f"\n[forge-ui] cancelled by request — stopping (SIGTERM)\n")
+        self._note("\n[forge-ui] cancelled by request — stopping (SIGTERM)\n")
         try:
             os.killpg(pgid, signal.SIGTERM)
         except ProcessLookupError:
@@ -165,16 +165,27 @@ def _start_job(kind: str, label: str, argv: list) -> None:
     _job = Job(kind, label, argv)
 
 
+# NVIDIA and AMD (ROCm) answer as torch.cuda, Intel as torch.xpu.
+_GPU_PROBE = """
+import json, torch
+xpu = getattr(torch, "xpu", None)
+if torch.cuda.is_available():
+    name = torch.cuda.get_device_name(0)
+elif xpu is not None and xpu.is_available():
+    name = xpu.get_device_name(0)
+else:
+    name = None
+print(json.dumps({"available": name is not None, "device": name, "torch": torch.__version__}))
+"""
+
+
 def _gpu() -> dict:
-    """Probe CUDA once, in a subprocess (importing torch here would pin ~1GB)."""
+    """Probe the GPU once, in a subprocess (importing torch here would pin ~1GB)."""
     global _gpu_info
     if _gpu_info is None:
         try:
             out = subprocess.run(
-                [sys.executable, "-c",
-                 "import torch,json;print(json.dumps({'available':torch.cuda.is_available(),"
-                 "'device':torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,"
-                 "'torch':torch.__version__}))"],
+                [sys.executable, "-c", _GPU_PROBE],
                 capture_output=True, text=True, timeout=60,
             )
             _gpu_info = json.loads(out.stdout.strip().splitlines()[-1])
@@ -241,6 +252,9 @@ def _wakewords_state() -> list:
                 if not _job.progress_warned:
                     _job.progress_warned = True
                     _job._note(f"\n[forge-ui] no progress for '{name}': {type(e).__name__}: {e}\n")
+        # clips_train counts synthetic and uploaded clips together, and only
+        # the `real_` prefix separates a person's own recordings from the
+        # TTS sets sharing those two directories.
         words.append({
             "name": name,
             "phrases": cfg.get("target_phrase", []),
@@ -250,10 +264,12 @@ def _wakewords_state() -> list:
             "custom_negative_phrases": cfg.get("custom_negative_phrases") or [],
             "clips_train": _count(work / "positive_train"),
             "clips_test": _count(work / "positive_test"),
+            "recordings": len(forge.real_recordings(work)),
             "features_built": (work / "positive_features_train.npy").exists(),
             "model_built": model.exists(),
             "model_size_kb": round(model.stat().st_size / 1e3) if model.exists() else None,
             "model_mtime": model.stat().st_mtime if model.exists() else None,
+            "tflite_built": (forge.MODELS / f"{name}.tflite").exists(),
             "progress": progress,
         })
     return words
@@ -694,11 +710,17 @@ async def api_test(request):
 
 async def api_delete(request):
     name = request.match_info["name"]
+    try:  # before anything is removed: a decoded %2F can put "../" in name
+        sidecars = [forge.model_path(name, ext) for ext in forge.MODEL_SIDECARS]
+    except ValueError:
+        raise web.HTTPBadRequest(text="not a wake word name")
     _require_wakeword(name)
     if _job and _job.poll() is None and name in _job.label:
         raise web.HTTPConflict(text="a job for this wake word is running")
     shutil.rmtree(forge.WAKEWORDS / name, ignore_errors=True)
     (forge.MODELS / f"{name}.onnx").unlink(missing_ok=True)
+    for path in sidecars:
+        path.unlink(missing_ok=True)
     return web.json_response({"ok": True})
 
 
@@ -715,13 +737,28 @@ async def api_rename(request):
     return web.json_response({"ok": True, "name": new})
 
 
-async def api_model_download(request):
+def _model_file(request, ext: str):
     name = request.match_info["name"]
-    path = forge.MODELS / f"{name}.onnx"
-    if not path.exists():
+    try:
+        path = forge.model_path(name, ext)
+    except ValueError:
+        raise web.HTTPNotFound()
+    if not path.is_file():
         raise web.HTTPNotFound()
     return web.FileResponse(path, headers={
-        "Content-Disposition": f'attachment; filename="{name}.onnx"'})
+        "Content-Disposition": f'attachment; filename="{name}{ext}"'})
+
+
+async def api_model_download(request):
+    return _model_file(request, ".onnx")
+
+
+async def api_tflite_download(request):
+    return _model_file(request, ".tflite")
+
+
+async def api_tflite_json_download(request):
+    return _model_file(request, ".json")
 
 
 async def index(request):
@@ -751,6 +788,8 @@ def make_app() -> web.Application:
     app.router.add_delete("/api/wakewords/{name}", api_delete)
     app.router.add_post("/api/wakewords/{name}/rename", api_rename)
     app.router.add_get("/api/models/{name}.onnx", api_model_download)
+    app.router.add_get("/api/models/{name}.tflite", api_tflite_download)
+    app.router.add_get("/api/models/{name}.json", api_tflite_json_download)
     return app
 
 

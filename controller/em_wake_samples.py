@@ -15,28 +15,37 @@ import shutil
 import time
 import uuid
 import wave
+import zipfile
 from pathlib import Path
 
 SAMPLE_RATE = 16000
 SAMPLE_WIDTH = 2
 CHANNELS = 1
-PRE_ROLL_BYTES = int(1.5 * SAMPLE_RATE * SAMPLE_WIDTH)
-# A candidate keeps the long tail: there is no sharp "this is where it ended" moment
-# for a score that never crossed the real threshold, so extra context helps a reviewer.
-# A trigger is a precise, known-timestamp event and gets none added (post-roll 0) plus
-# a fixed trim off the end instead - the pre-roll snapshot is taken at the moment the
-# trigger fires, and any lag between the wake word actually ending and the score
-# crossing threshold is already baked into that snapshot, not into anything a post-roll
-# duration could remove.
+PRE_ROLL_BYTES = int(3.0 * SAMPLE_RATE * SAMPLE_WIDTH)
+# A trigger clip has to replay the input the scorer crossed on. openWakeWord's
+# decision window reaches about 2 s behind the crossing (16 embeddings 80 ms
+# apart, each spanning 760 ms), so the ring holds 3 s. A candidate keeps the
+# long tail: there is no sharp "this is where it ended" moment for a score that
+# never crossed the real threshold, so extra context helps a reviewer. A trigger
+# keeps 0.5 s after the crossing: an on-device trigger's control message can
+# arrive before the audio that made it cross, and scoring can lag the stream.
+# Trimming the end for a cleaner listen cuts off audio the model scored, so the
+# trigger trim is zero; _finish guards it because pcm[:-0] is empty.
 POST_ROLL_SECONDS = 1.25
-TRIGGER_POST_ROLL_SECONDS = 0
-TRIGGER_TAIL_TRIM_SECONDS = 0.2
+TRIGGER_POST_ROLL_SECONDS = 0.5
+TRIGGER_TAIL_TRIM_SECONDS = 0.0
 TRIGGER_TAIL_TRIM_BYTES = int(TRIGGER_TAIL_TRIM_SECONDS * SAMPLE_RATE * SAMPLE_WIDTH)
 MAX_CLIP_BYTES = 5 * SAMPLE_RATE * SAMPLE_WIDTH
+# Retention is bounded per device, and the bound itself is bounded: an
+# unbounded "keep everything" is unbounded disk, and the clips are speech
+# recorded in someone's home. 50 is the default (the config key wakeClipKeep
+# overrides it per device); 10-500 is the range the clamps allow.
 KEEP_PER_DEVICE = 50
+KEEP_MIN = 10
+KEEP_MAX = 500
 SUBDIR = "wake_samples"
-# Labeling a sample also copies it here, permanently and uncapped - the 50-per-device
-# cap above still applies to the reviewable copy, so a label is what survives it.
+# Labeling a sample also copies it here, permanently and uncapped - the per-device
+# retention (wakeClipKeep) still applies to the reviewable copy, so a label is what survives it.
 ARCHIVE_SUBDIR = "wake_samples_archive"
 ARCHIVE_LABELS = ("wake", "not_wake", "uncertain")
 _NAME_RE = re.compile(r"^(?P<device>[A-Za-z0-9_.-]{1,64})_(?P<token>[a-f0-9]{32})\.wav$")
@@ -132,6 +141,40 @@ def remove(device_id: str, names, db_path: str | None = None) -> None:
         unlink(device_id, name, db_path)
 
 
+ZIP_LABELS = ARCHIVE_LABELS + ("unreviewed",)
+
+
+def build_zip(device_id: str, rows, db_path: str | None = None) -> bytes | None:
+    """One ZIP of the device's retained sample WAVs, one directory per review
+    label — the label chosen in the dashboard, with unreviewed clips kept
+    under their own. Rows are db.get_wake_samples output (id DESC), so an
+    archive that hits KEEP_MAX keeps the newest clips — the archive is
+    built whole in memory, so its bound is the clamp maximum, never the
+    (configurable) retention, or a raised wakeClipKeep would silently
+    export fewer clips than the device retains. Entries are ZIP_STORED:
+    PCM barely deflates, and ~100 KB per clip at the top of the range is
+    ~50 MB in memory, so the CPU saved by deflating is not worth it.
+    A row whose file the retention window already pruned is skipped, and
+    an archive that ends up empty returns None so the endpoint can 404
+    instead of sending nothing."""
+    out = io.BytesIO()
+    written = 0
+    try:
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as zf:
+            for row in rows:
+                if written >= KEEP_MAX:
+                    break
+                path = resolve(device_id, row["audio_file"], db_path)
+                if path is None:
+                    continue
+                label = row["label"] if row["label"] in ZIP_LABELS else "unreviewed"
+                zf.write(path, f"{label}/{row['audio_file']}")
+                written += 1
+    except OSError:
+        return None
+    return out.getvalue() if written else None
+
+
 class WakeCapture:
     """One device's in-memory rolling audio and a single coalesced candidate."""
 
@@ -222,7 +265,7 @@ class WakeCapture:
             return None
         pcm = bytes(active["pcm"])
         # Only a trigger is trimmed, and only if long enough that it can't go negative.
-        if active["kind"] == "trigger" and len(pcm) > TRIGGER_TAIL_TRIM_BYTES:
+        if active["kind"] == "trigger" and 0 < TRIGGER_TAIL_TRIM_BYTES < len(pcm):
             pcm = pcm[:-TRIGGER_TAIL_TRIM_BYTES]
         return {
             "pcm": pcm, "kind": active["kind"],

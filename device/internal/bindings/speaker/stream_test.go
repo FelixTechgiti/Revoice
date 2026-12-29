@@ -56,6 +56,58 @@ func TestOncePlayingTheGateStaysOutOfTheWay(t *testing.T) {
 	}
 }
 
+func TestTheFirstPeriodOfAStreamIsReportedOnce(t *testing.T) {
+	// #203: playback_started. A controller only ever sees audio ARRIVING, so
+	// it estimates the start from the first period it put on the socket and
+	// leads the speaker by up to the prime window. This is the moment audio
+	// actually begins, and it must be reported once per STREAM: per period
+	// would be a message every ~42ms of every response, and again after each
+	// drain would claim a second start mid-reply.
+	s, _ := newTestStream(64)
+	pumpN(t, s, 30)
+	if !s.ready(24) {
+		t.Fatal("precondition: primed")
+	}
+	if _, first := s.take(); !first {
+		t.Fatal("the first period of a stream is where playback starts")
+	}
+	for i := 0; i < 10; i++ {
+		if _, first := s.take(); first {
+			t.Fatal("playback start reported again mid-stream")
+		}
+	}
+	// The sender fell behind: this drains to injected silence mid-response
+	// and the loop picks up again — still one start.
+	if s.drained() != nil {
+		t.Fatal("precondition: this drain is an underrun, not the end of the stream")
+	}
+	if _, first := s.take(); first {
+		t.Fatal("an underrun mid-response must not report a second start")
+	}
+}
+
+func TestTheNextStreamStartsAgain(t *testing.T) {
+	s, _ := newTestStream(64)
+	pumpN(t, s, 30)
+	s.ready(24)
+	s.take()
+	s.take()
+	s.endStream()
+	for s.ready(24) {
+		s.take()
+	}
+	if st := s.drained(); st == nil {
+		t.Fatal("precondition: EOS ends the stream")
+	}
+	pumpN(t, s, 30)
+	if !s.ready(24) {
+		t.Fatal("precondition: the next stream primes")
+	}
+	if _, first := s.take(); !first {
+		t.Fatal("the next response never reported that it started playing")
+	}
+}
+
 func TestANaturalEndReportsStatsRatherThanAnUnderrun(t *testing.T) {
 	s, _ := newTestStream(64)
 	pumpN(t, s, 2)
@@ -137,6 +189,94 @@ func TestTheStreamAfterAFlushBehavesNormally(t *testing.T) {
 	}
 	if s.eosPending.Load() {
 		t.Fatal("no EOS has arrived for this stream")
+	}
+}
+
+// A cancel with nothing playing still calls flush. There is no drain coming to
+// consume an eosPending left armed then, so it carried into the next reply:
+// that reply reported its stats at its first mid-reply dip, and the follow-up
+// window opened while the Echo was still talking.
+func TestACancelDoesNotEndTheNextStreamEarly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// cancel runs up to the cancelled reply's EOS and returns how many
+		// reports that reply should have made.
+		cancel func(t *testing.T, s *audioStream, play func()) int
+	}{
+		{"idle", func(t *testing.T, s *audioStream, play func()) int {
+			s.flush()
+			return 0
+		}},
+		{"before the reply starts playing", func(t *testing.T, s *audioStream, play func()) int {
+			pumpN(t, s, 10)
+			play()
+			s.flush()
+			s.endStream()
+			return 0
+		}},
+		{"before a fully received short reply starts playing", func(t *testing.T, s *audioStream, play func()) int {
+			pumpN(t, s, 10)
+			s.endStream()
+			s.flush()
+			return 0
+		}},
+		{"before the reply's first period, its bare EOS last", func(t *testing.T, s *audioStream, play func()) int {
+			s.flush()
+			s.endStream()
+			return 0
+		}},
+		{"before the reply's first period, its bare EOS first", func(t *testing.T, s *audioStream, play func()) int {
+			s.endStream()
+			s.flush()
+			return 0
+		}},
+		{"pressed twice during a reply", func(t *testing.T, s *audioStream, play func()) int {
+			pumpN(t, s, 42)
+			s.take()
+			s.flush()
+			play()
+			s.flush()
+			s.endStream()
+			return 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newTestStream(256)
+			var reports []*StreamStats
+			// The pump loop's round, as pcm_speaker.go runs it.
+			play := func() {
+				for s.ready(24) {
+					s.take()
+				}
+				if s.playing.Load() {
+					if st := s.drained(); st != nil {
+						reports = append(reports, st)
+					}
+				}
+			}
+			want := tc.cancel(t, s, play)
+			play()
+			if len(reports) != want {
+				t.Fatalf("the cancelled reply made %d reports, want %d", len(reports), want)
+			}
+			reports = nil
+
+			pumpN(t, s, 42)
+			play() // the sender falls behind: a mid-reply dip
+			pumpN(t, s, 193)
+			s.endStream()
+			play()
+
+			if len(reports) != 1 {
+				t.Fatalf("expected one report at the end of the reply, got %d", len(reports))
+			}
+			if reports[0].Periods != 235 {
+				t.Fatalf("reported after %d periods, want 235", reports[0].Periods)
+			}
+			if reports[0].Underruns != 1 {
+				t.Fatalf("the mid-reply dip is an underrun: got %d", reports[0].Underruns)
+			}
+		})
 	}
 }
 
@@ -350,6 +490,87 @@ func TestNothingPlayedIsNotAudible(t *testing.T) {
 	s, _ := newTestStream(64)
 	if s.playedWithin(time.Now(), 2*time.Second) {
 		t.Fatal("a plane that never played must not hold the barge bar down")
+	}
+}
+
+// A stream whose EOS was lost with the link never calls endStream, so it
+// stays active. Once its queue has played out it must stop counting as
+// audible, or the device keeps its wake bar at bargeInThreshold until it is
+// rebooted (2026-10-23: a Dot's link dropped mid-song; four days of false
+// wakes at 0.25 with nothing playing).
+func TestALostEosDoesNotHoldTheBargeBarDown(t *testing.T) {
+	s, _ := newTestStream(64)
+	pumpN(t, s, 30)
+	for s.ready(24) {
+		s.take()
+	}
+	if !s.isActive() {
+		t.Fatal("precondition: no EOS arrived, so the stream is still active")
+	}
+	if !s.playedWithin(time.Now(), time.Second) {
+		t.Fatal("audible within the hold after the last period")
+	}
+	if s.playedWithin(time.Now().Add(3*time.Second), time.Second) {
+		t.Fatal("no period and nothing queued for longer than eosLostAfter: not audible")
+	}
+}
+
+// The data link closed mid-stream: its EOS can never arrive, so the stream
+// must end with the link rather than stay active until some later EOS.
+func TestALinkLostMidStreamEndsTheStream(t *testing.T) {
+	s, _ := newTestStream(64)
+	pumpN(t, s, 10)
+	if !s.abandonIdleSince(time.Now()) {
+		t.Fatal("a stream last fed before the link closed must be abandoned")
+	}
+	if s.isActive() {
+		t.Fatal("an abandoned stream is not active")
+	}
+	if len(s.ch) != 10 {
+		t.Fatalf("what arrived before the drop still plays out: %d queued, want 10", len(s.ch))
+	}
+}
+
+// A replacement connection may already be feeding the plane when the old
+// one's cleanup runs. That stream is the new link's and must survive.
+func TestAStreamFedAfterTheLinkClosedIsNotAbandoned(t *testing.T) {
+	s, _ := newTestStream(64)
+	linkLost := time.Now().Add(-time.Second)
+	pumpN(t, s, 3)
+	if s.abandonIdleSince(linkLost) {
+		t.Fatal("a period arrived after linkLost: this stream rides the replacement")
+	}
+	if !s.isActive() {
+		t.Fatal("the replacement's stream must stay active")
+	}
+}
+
+// 2026-10-27, reproduced on a Dot: the link dropped mid-song, then a stop
+// flushed the music plane, arming discard on a stream whose EOS was gone.
+// Every later song was swallowed. Abandoning at the drop means the flush
+// finds nothing active; abandoning after it must still disarm the discard.
+func TestAStopAfterALostLinkDoesNotSwallowTheNextSong(t *testing.T) {
+	for _, stopFirst := range []bool{false, true} {
+		s, _ := newTestStream(64)
+		pumpN(t, s, 10)
+		if stopFirst {
+			s.flush()
+			s.abandonIdleSince(time.Now())
+		} else {
+			s.abandonIdleSince(time.Now())
+			s.flush()
+		}
+		s.drained()
+		queued, err := s.pump([]byte{9}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !queued {
+			t.Fatalf("stopFirst=%v: the next song was discarded", stopFirst)
+		}
+		if s.eosPending.Load() {
+			t.Fatalf("stopFirst=%v: eosPending left armed for the next song", stopFirst)
+		}
 	}
 }
 

@@ -62,8 +62,11 @@ Sowohl Ebene 1 als auch Ebene 2 unterdrücken die Hardware-Anzeige für die
 Ebenen 3–5, zeichnen aber weiterhin in `baseLEDs` auf:
 
 ```go
-if s.volume.DisplayActive() || s.mute.IsMuted() {
-    return          // server.go:381 (SetLEDs), server.go:275 (SetDirectionLEDs)
+func suppressPaint(volumeActive, muted, linkDown bool) bool {
+    if volumeActive {
+        return true
+    }
+    return muted && !linkDown      // server.go (SetLEDs)
 }
 ```
 
@@ -74,7 +77,7 @@ statt an den Controller zurückzugeben:
 
 ```go
 if vc.isMuted != nil && vc.isMuted() {
-    lc.SetLEDs(redRing...)      // volume.go:177
+    lc.SetLEDs(redRing...)      // volume.go, display-expiry timer
 } else if expire != nil {
     expire()                    // → paintBaseLEDs()
 }
@@ -108,7 +111,7 @@ schärferen Begriff von Verfügbarkeit, als der Code ihn heute hat.
 
 ```go
 func (c *ControlClient) IsConnected() bool {
-    return c.conn != nil        // control.go:131
+    return c.conn != nil        // control.go
 }
 ```
 
@@ -335,7 +338,8 @@ Start/Abbruch-Entscheidung liest `device.voice_lock.locked()`, aber die
 gestartete Aufgabe holt sich die Sperre erst mehrere Awaits später:
 
 ```python
-if device.voice_lock.locked():   # em_controller.py:1433
+action = em_button.decide(..., turn_active=device.voice_lock.locked(), ...)
+if action == em_button.CANCEL:
     ...cancel...
 else:
     _btn_task = asyncio.create_task(_button_voice_turn())   # holt die Sperre später

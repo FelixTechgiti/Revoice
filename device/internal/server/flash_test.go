@@ -11,11 +11,15 @@ import (
 type recordingRing struct {
 	mu     sync.Mutex
 	frames [][]led.Led
+	before func(led.Led) // called with LED 0 before a frame lands
 }
 
 func (r *recordingRing) Init() error              { return nil }
 func (r *recordingRing) GetNumLEDs() (int, error) { return 12, nil }
 func (r *recordingRing) SetLEDs(l ...led.Led) error {
+	if r.before != nil {
+		r.before(l[0])
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.frames = append(r.frames, append([]led.Led(nil), l...))
@@ -29,9 +33,8 @@ func (r *recordingRing) last() led.Led {
 
 func testServer(ring *recordingRing) *Server {
 	s := &Server{ledController: ring}
-	get := func() led.Controller { return ring }
-	s.volume = newVolumeController(get)
-	s.mute = newMuteController(get, nil)
+	s.volume = newVolumeController(s.gatedLED)
+	s.mute = newMuteController(s.gatedLED, nil)
 	return s
 }
 

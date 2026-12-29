@@ -178,7 +178,7 @@ für die gesamte Prozesslaufzeit jedes künftige Klingeln blockieren würde.
 
 ---
 
-## 6. Sendspin — a second producer for the music plane **[built — Early Access firmware, on hardware since 2026-10-01]**
+## 6. Sendspin — a second producer for the music plane **[shipped in 2.26.0; on hardware since 2026-10-01]**
 
 Synchronised multi-room playback via the Open Home Foundation's Sendspin
 protocol, which Music Assistant speaks natively. Placement decided 2026-08-22
@@ -222,7 +222,7 @@ The alternative — the controller runs the client and re-streams over `0x04`
 | Identity | X25519 keypair in `/data/local/etc/echomuse/sendspin.json`; its public key is the `client_id`. Losing the file unpairs the device from every server | spec vectors |
 | Pairing | The Pairing PSK method only (the one a client must offer): the dashboard shows the `SP:0…` token, the user pastes it into Music Assistant. Unpaired access is a setting, off by default | 9.1.1 `initiate_pairing`; spec token vector |
 | Clock | The spec's 2-D Kalman time filter, ported line for line | aiosendspin's own filter, to the microsecond over 300 steps |
-| Codec | FLAC only, 48kHz 16-bit **mono** — one format, so the server resamples and downmixes and the device never switches output mid-stream | aiosendspin's own FLAC encoder, bit-exact |
+| Codec | **Stereo Opus first, mono FLAC second**, both 48kHz 16-bit (2026-11-10): stereo from the source, downmixed on the device (libopus for Opus, the average of the sides for FLAC and PCM). Opus is a third of mono FLAC's bytes and cheaper to decode. One list, so the device never switches output mid-stream | FLAC: aiosendspin's own encoder, bit-exact. Opus: libopus through PyAV as aiosendspin encodes, tone levels per side and in the downmix; interop on 10.2.1 and 9.1.1 |
 | DAC position | `OutputClock`: an alpha-beta tracker over the per-period ALSA delay reading — least-squares at first, narrowing to fixed gains | host test, ±2ms noise |
 | Correction | The spec's suggested strategy: whole-frame drops/repeats, ≤8 per 2048-frame period (0.39%, under the 0.5% cap); a one-shot resync past 5ms | host test, DAC ±600ppm |
 
@@ -250,10 +250,13 @@ firmware logs `[sendspin] playing:` once a minute with these counts.
 A stereo pair works with the mono-only player: set one Echo to the left
 channel and the other to the right in Music Assistant, and it selects each
 player's channel before encoding, so each Echo receives its own side as mono
-(confirmed by ear with a left/right test track).
+(confirmed by ear with a left/right test track). Asking for stereo keeps
+that: for a left or right player MA 2.10.9 pans `pan=stereo|c0=FL|c1=FL`,
+the same side on both channels, and the device's downmix gives that side
+back (from MA's code, 2026-11-10; by ear owed).
 
 CPU: 3.68% of one core for FLAC decode and ChaCha20-Poly1305 (PR #271's bench
-on a Dot). On hardware, playing and paused measured the same within noise
+on a Dot); stereo Opus at 128k decodes for 2.14% (VVV, 2026-11-10). On hardware, playing and paused measured the same within noise
 (/proc ticks over 10s), so the player's cost is below what that resolves.
 
 ### 6.3 Ownership and arbitration
@@ -286,36 +289,40 @@ interop test confirms Music Assistant redials by itself after that goodbye.
 Not built: telling Home Assistant's media player entity that the Echo is
 playing synced music (S1's "controller told"). It shows idle meanwhile.
 
-### 6.4 Where aiosendspin 9.1.1 and the spec disagree
+### 6.4 What the device sends, and what it still accepts
 
-The device has to work with the library Music Assistant runs, and in several
-places that is not what the spec (main, 2026-09-17) says. The device sends
-9.1.1's form and accepts both wherever the two can be told apart:
+Since 2026-12-13 the device sends only the spec's forms (Sendspin/spec
+`daf681a`), so it needs aiosendspin 10.x or later: **Music Assistant 2.10.7
+or newer**. aiosendspin 9.1.1 (MA 2.10.0–2.10.6) rejects the spec's
+`supported_pair_methods` object and `client/pair-init`, and is not
+supported. Newer aiosendspin logs every replaced form as a "non-compliant
+client" and plans to refuse them (aiosendspin #393); the interop harness
+runs a strict server, so any of them fails it.
 
-- **Fragments**: 9.1.1 uses type bytes 2 ("more") and 3 ("end"); the spec a
-  type 1 with a flags byte. Both are accepted; the device never sends one.
-- **Audio chunk header**: 9 bytes in 9.1.1, 13 in the spec (adds
-  `send_ahead`). Told apart by where the FLAC frame sync sits — one reason
-  the device advertises FLAC only.
-- **`supported_pair_methods`**: a list in 9.1.1, an object in the spec.
-  9.1.1 rejects the object, so the list is sent.
-- **Pairing PSK flow**: `client/pair-finalize` alone in 9.1.1; the spec puts
-  `client/pair-init` first, which 9.1.1 rejects as out of sequence.
-- **After a re-handshake** 9.1.1 re-sends `server/hello` and waits for a new
-  `client/hello`; the spec says neither is re-sent. The device answers one if
-  it comes, and says nothing else (no `client/time`) from the start of the
-  exchange until the `server/activate` that ends it — a stray message there
-  fails the pairing.
-- **`available: false`** means "an external source has the speaker" to 9.1.1,
-  which ungroups the client. The spec also says never to report `true` before
-  the clock converges. Both hold by delaying the first `client/state` until it
-  has (~0.4s, inside 9.1.1's 5s allowance).
-- **Delay field**: `static_delay_ms` / `set_static_delay` in 9.1.1,
-  `output_delay_ms` / `set_output_delay` in the spec. Both commands accepted.
+- **`client/hello`**: `supported_pair_methods` is an object,
+  `{"pairing_psk": {}}`; `player@v1_support` carries no `supported_commands`.
+- **`client/state`**: the delay is `output_delay_ms` alone, and
+  `supported_commands` (the list a server reads) is `volume`, `mute`,
+  `set_output_delay`, without `set_output_delay` on an unpaired session once
+  the Echo holds a pairing record. A command not on the list is ignored.
+- **Pairing PSK flow**: `client/pair-init` (with `pairing_index`), then
+  `client/pair-finalize`, without waiting in between.
+- **`available`** is never reported before the clock converges: the first
+  `client/state` waits until it has (~0.4s).
+
+Still accepted from a 9.1.1-era server, since each can be told apart and
+costs nothing: fragments as type bytes 2/3 (the spec's is type 1 with a flags
+byte; the device never sends one), and a `server/hello` re-sent after a
+re-handshake (answered; nothing else is said from the start of that exchange
+until its `server/activate`).
+
+The audio chunk header is read as the spec's 13 bytes only. aiosendspin sends
+the 9-byte one only to a client whose hello is on the old wire, which the
+device's no longer is. The device used to guess the length from the payload,
+and for Opus the guess failed once a chunk was sent 16.78s or more ahead.
 
 When Music Assistant moves to a newer aiosendspin, re-run the interop harness
-against it first: the list-shaped `supported_pair_methods` and the pairing
-sequence are the two that cannot be sent both ways.
+against it first (`device/tools/sendspin_interop/run.sh <version>`).
 
 ### 6.5 What is not yet known
 
@@ -332,7 +339,7 @@ sequence are the two that cannot be sent both ways.
   unexplained.
 - **Sync against another brand's player.** Every Echo shares the same fixed
   DAC latency, so Echoes agree with each other; another player needs
-  `static_delay_ms` set by ear.
+  `output_delay_ms` set by ear.
 
 ---
 

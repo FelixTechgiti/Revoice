@@ -65,7 +65,9 @@ hör die Antwort aus dem Dot. Gebrauchte Geräte kosten um die 10 €.
 
 ### 🎵 Musik und Audio
 
-| | |
+**Using EchoMuse**
+
+| Page | What it covers |
 |---|---|
 | **Vollwertiger Media Player** | Jeder Dot ist in Home Assistant ein `media_player` — Medienbrowser, Music Assistant, Radiostreams, Multiroom-Gruppen. |
 | **Ducking statt Pause** | Sprichst du in laufende Musik hinein, wird sie leiser statt angehalten. Die Antwort kommt darüber, danach kommt die Musik zurück — ein Livestream verpasst nichts. |

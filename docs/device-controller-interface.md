@@ -114,7 +114,7 @@ etwas rot wird:
 
 | Fähigkeit | Bedingung | Bedeutung |
 |------------|-----------|---------|
-| `mic` | always | Streams mic PCM on `/data` |
+| `mic` | unless the firmware found no microphone it can read (`MicUnavailable()`) | Streams mic PCM on `/data` |
 | `speaker` | always | Plays speaker PCM from `/data` |
 | `leds` | always | Accepts `leds` frames |
 | `led_anim` | always | Renders animations locally from one `led_anim` spec per state change (vs. controller-streamed frames) |
@@ -131,10 +131,18 @@ etwas rot wird:
 | `wake_mic` | always | Reads `wakeMic` (0 = the centre microphone, 1 to 6 = perimeter MK1 to MK6) and listens for the wake word on that microphone. For a unit whose centre microphone has failed (#705). Without it the controller shows the setting disabled. |
 | `remote_volume_arc` | always | Can show the cyan level arc for changed, non-zero remote volume commands when the opt-in `remoteVolumeArc` setting is on. Physical buttons remain unconditional; mute, boot restore, and duplicate state syncs remain silent |
 | `response_level` | always | Can boost the voice plane relative to device volume with `responseLevel` (`low` / `medium` / `high` = 0 / +6 / +12dB). The boost is applied before voice/music mixing and capped so it plus device volume never exceeds unity |
+| `stock_sound` | only on a board whose speaker layout has a `Voicing` (`board.CurrentLayout().Speaker.Voicing`) | Voices its own speaker while it runs the output chain with no plug in the jack: its own volume law, driver correction and compressor bands, with no key to turn them off. Keeps the bass guard on while it does, whatever `bassGuardEnabled` says; the controller hides that switch for such a device |
+| `identify_ring` | always | Handles `identify` (#860) by taking the whole ring for 30s, above turns, replies, the mute ring and the volume arc, whatever the Echo is doing and whether or not it is muted. The mute button's own LED is a separate GPIO and keeps showing mute. No fallback: the controller offers Identify only to firmware that announces this |
+| `playback_start` | always | Sends `playback_started` when a voice stream's first period reaches its ALSA write, so the controller raises the meter ring at the moment sound begins instead of estimating it from the prime window. Without it the controller keeps the estimate, which errs early by up to that window |
+| `wake_clip` | always | Can send the audio before each of its own wakes (`0x0B` on `/data`) while listening privately, when `wakeClipUpload` is on for it and the controller announced `wake_clip`. Whether it is doing so is `wakeClips` on `listen_state` |
 | `ambient_light` | only if the sensor is actually readable (`als.Present()`) | Reports light readings |
+| `thermal` | only if the kernel exposes a thermal zone | `cpuTempC` and `maxTempC` on the `stats` report become CPU Temperature and Hottest Zone Temperature in Home Assistant, diagnostic sensors disabled by default; a reading it could not take is `null` |
+| `ssh` | only if the image carries `/sbin/tinysshd` (emOS) | The config keys `sshEnabled` and `sshAuthorizedKeys` (Ed25519 only) are written for emOS's init, which runs SSH itself so it works when the firmware does not. The `stats` report carries `ssh`: `{listening, hostKey}`, read from the kernel's socket table and the host key, never from the setting; `null` without the capability |
 | `sendspin` | always | Can be a Sendspin player (#89) for synchronised multi-room audio from Music Assistant, run when `sendspinEnabled` is on. Music Assistant connects to the device directly (port 8928, advertised as `_sendspin._tcp`); nothing of the session crosses the controller. Whether it is running, connected or paired is the `sendspin` status |
 | `wake_word_off` | always | Honours `wakeWordEnabled: false` (Home Assistant's "No wake word"): a wake crossing is reported as a shadow cross and opens no session and no turn. The button still works. Without it the controller declines "No wake word" for an Echo in `listen_state` `local` |
-| `pairing` | always | Asks to pair itself when its owner holds the action button 5 s: a `pair_request` every 5 s on a live link, or otherwise registers with `"pairing": true` on every dial for the 2-minute window, falling back to plain (without its token) when wss cannot connect. The window closes early once new credentials land, so the redial they cause does not ask again. Without it the controller offers the admin a **Pair** action instead, since the device cannot ask |
+| `wake_word_2` | always | Scores a second wake word beside the first (`owwModel2`, `owwThreshold2`) on the same melspectrogram and embedding, and names the model that fired on `oww_wake` (`model`). Without it the Echo hears its first word only; the dashboard hides the slot-2 choice and says the firmware needs updating, unless the controller scores the wake word (#112) |
+| `pairing` | always | Asks to pair itself when its owner holds the action button 7 s while it has no controller link or one over plain (5 s, on any link, before v2.19.0; an Echo on wss is already paired, and its hold reaches HA as a long press): a `pair_request` every 5 s on a live link, or otherwise registers with `"pairing": true` on every dial for the 2-minute window, falling back to plain (without its token) when wss cannot connect. The window closes early once new credentials land, so the redial they cause does not ask again. Without it the controller offers the admin a **Pair** action instead, since the device cannot ask |
+| `no_speech_timeout_s` | always | Accepts a per-turn override of the 5-second wait for speech on a bounded `mic_start` |
 | `ble_connect` | always | Can hold Bluetooth LE connections for the controller and speak GATT over them (#656): up to three links, requests and results as `0x08` frames on `/data`. Acts only while `bleProxyEnabled` and `bleProxyConnections` are both on, and only against a controller announcing `ble_connect` back |
 
 **`aec_hw_ref` ist eine Fähigkeit mit einem Laufzeitbegleiter, und beide
@@ -194,11 +202,11 @@ bzw. voreingestellte Verhalten.
 | `button` | `clickType`, `down`, `heldMs`, `muted`, `button.type` | Button press/release; `heldMs` only if `button_hold` |
 | `mute_state` | `muted` | Mute toggled (mute is device-sovereign — see `device/CLAUDE.md`) |
 | `volume_state` | `level` | Volume changed; controller persists it as `startupVolume` |
-| `oww_shadow_cross` | score/threshold/age fields | Shadow-mode wake crossing (report only) |
-| `oww_wake` | `score`, `threshold`, `ageMs`, `capturedMono`; `level`, `peak` when the crossing frame is still buffered; under private listening also `session`, `floor`, `barge` | On-device trigger fired (`owwOnDevice=on`). With `session` it opened a private-listening session whose audio follows as `0x07` ([listening.md](listening.md)); without, it lands in `Device.pending_wake` and the continuous stream carries the audio. `level`/`peak` are the wake word's loudness in dBFS with `micGainDb` removed, over the 2.0s ending at the crossing frame (definition: `controller/em_wakelevel.py`); logged, not acted on |
-| `listen_state` | `state` (`local`/`stream`/`degraded`), `reason?` | What the device is doing with its wake stream. Sent on every change and after every `ack` |
+| `oww_shadow_cross` | `score`, `ageMs` | Shadow-mode wake crossing (report only) |
+| `oww_wake` | `score`, `threshold`, `ageMs`, `capturedMono`; `model` (the `owwModel` or `owwModel2` value that fired) from firmware announcing `wake_word_2`; `level`, `peak` when the crossing frame is still buffered; under private listening also `session`, `floor`, `barge` | On-device trigger fired (`owwOnDevice=on`). With `session` it opened a private-listening session whose audio follows as `0x07` ([listening.md](listening.md)); without, it lands in `Device.pending_wake` and the continuous stream carries the audio. `level`/`peak` are the wake word's loudness in dBFS with `micGainDb` removed, over the 2.0s ending at the crossing frame (definition: `controller/em_wakelevel.py`); logged, not acted on |
+| `listen_state` | `state` (`local`/`stream`/`degraded`), `reason?`, `wakeClips?` | What the device is doing with its wake stream, and whether each wake also sends the audio before it. Sent on every change and after every `ack` |
 | `listen_end` | `session`, `reason` | The device closed a session itself (`ack_timeout`, `max_open`, `muted`, `link`, `stopped`) |
-| `ambient_light` | `value` | Light reading (only if `ambient_light`) |
+| `ambient_light` | `lux` | Light reading, sent on a real change (only if `ambient_light`); the ~30s `stats` report carries it as `ambientLux` |
 | `stats` | hardware and link telemetry (`internal/client/stats.go`, `DeviceStats`) | Every ~30s, plus once on connect. Every field is optional and absence means **not measured**, never zero. `tcpUpRetrans` is the device's own TCP retransmits across its planes since the last report, `tcpUpSegs` the segments sent where the kernel counts them (FireOS 5's 3.18 does not); `ble` carries the scanner's counters, including `yields`/`yieldedMs` for time the scan stood aside for the link |
 | `ble_adverts` | `adverts[]` | Batch from the passive BLE scanner. **Legacy path** — send these on `/data` as `0x06` whenever the controller announced `ble_adverts_data`, and use this message only when it did not (#404) |
 | `wifi_scan_result` | `networks[]` of `{ssid, ssid_hex, signal}`, or `error` | Answer to `wifi_scan` |
@@ -206,18 +214,21 @@ bzw. voreingestellte Verhalten.
 | `pair_request` | — | The owner held the action button on a connected device (only if `pairing`). The controller shows **Approve pairing**; approval issues a rotated token and the CA over the shell plane, then bounces the link |
 | `sendspin_status` | `status` (`sendspin.Status`), or null when the player stopped | The Sendspin player's state as it changes: `state` (`listening`, `connected`, `playing`, `busy` while Home Assistant holds the music plane, `error`), `server`, `paired`, `pairedWith`, `group`, `synced`, `syncErrUs`, `bufferedMs`, player counters. No secrets. The `stats` report carries the same object as `sendspin` |
 | `sendspin_token` | `token`, `clientId`, or `error` | Answer to `sendspin_token_request`. The token (`SP:0…`) carries the device's Sendspin pairing key: the controller hands it to the one waiting request and never logs or stores it |
+| `playback_started` | — | A voice stream's first period has reached the device's ALSA write (only if `playback_start`). The instant playback actually begins, which the controller uses to raise the meter ring instead of estimating it from the prime window; one per playback, in the order the streams were started |
+| `playback_stats` | `periods`, `underruns`, `stats`, `barge?` | One completed speaker stream (a response or announcement), sent once it has drained. `stats` is the delivery margin (`minDepth`, `primeWaitMs`, `recvSpanMs`, `maxGapMs`, `bytesRecv`, from `speaker.StreamStats`); `periods`/`underruns` are also sent flat for controllers that predate `stats`. `barge` is the on-device scorer's `{peak, bar, frames}` over the stream when it scored one |
+| `log` | `level`, `message` | A device log line for the dashboard and support bundles. The controller persists and pushes it |
 | `pong` | `id`, `mono` when answering a `ping` that carried an `id` | Keepalive reply. `id` echoes the ping's; `mono` is the device's monotonic clock in ms (any fixed origin), which the controller maps onto its own to date `capturedMono`. Unsolicited keepalive pongs carry neither |
 
 **Controller → Gerät**
 
 | `type` | Nutzlast | Bedeutung |
 |--------|---------|---------|
-| `ack` | `device_id`, `features[]` | Registration accepted. `features` is the CONTROLLER's capability list — the mirror of the device's own, and read the same way: a feature that is absent is one the controller cannot do. Absent entirely on controllers before 2.23.0. Current: `ble_adverts_data`, `listen_session`, `output_chain`, `ble_connect` |
+| `ack` | `device_id`, `features[]`, `time_ms` | Registration accepted. `time_ms` is the controller's wall clock in ms; the device steps its clock to it only when it is 30s or more out (`clock.StepThreshold`). `features` is the CONTROLLER's capability list — the mirror of the device's own, and read the same way: a feature that is absent is one the controller cannot do. Absent entirely on controllers before 2.23.0. Current: `ble_adverts_data`, `listen_session`, `output_chain`, `ble_connect`, `opus_turns`, `wake_clip` |
 | `refused` | — | Not admitted: link auth refused this device's credentials (a wrong token, or a token it has stopped presenting). Sent before the close; firmware with `pairing` shows the refused ring, which tells the owner to hold the action button to pair. A device also treats a TLS certificate its CA did not sign as refused. Older firmware ignores it |
 | `pending` | `pairing?` | Not admitted: the device is unapproved, or with `pairing:true` its pairing request is recorded and waiting for an admin. Keep redialling within the window; an approval admits the next dial |
 | `leds` | `leds[]`, `listening?` | One LED frame; `listening:true` marks the listening ring so the direction overlay keys off it |
 | `led_anim` | `{pattern, colors, periodMs, ttlSec}` | Local animation spec; sent only if `led_anim` |
-| `mic_start` | `lock_mic?` | Start mic stream. `lock_mic:false`/absent = always-on ungated wake stream; `true` = bounded, VAD-gated turn |
+| `mic_start` | `lock_mic?`, `no_speech_timeout_s?` | With `lock_mic` false or absent, start the always-on wake stream and ignore `no_speech_timeout_s`. With `lock_mic:true`, start a bounded, VAD-gated turn. `no_speech_timeout_s` sets how long to wait for speech (1–15 whole seconds) before ending the turn with `0x05`. The controller sends it only to devices that report the `no_speech_timeout_s` capability. Devices without it keep the 5-second default, which also applies if the field is missing or invalid |
 | `mic_stop` | — | Stop the mic stream. Under private listening it ends a bounded turn but **not** a session (only `listen_close` does, by id) and **not** local listening, which is what hears a barge-in |
 | `listen_ack` | `session` | A private-listening wake was taken; stops the device's 3s ack clock |
 | `listen_close` | `session`, `reason` | End that session. Ignored if it is not the open one |
@@ -228,9 +239,11 @@ bzw. voreingestellte Verhalten.
 | `wifi_scan` | — | Scan for networks; answered with `wifi_scan_result` |
 | `wifi_change` / `wifi_commit` | `ssid`, `ssid_hex?`, `psk` / — | Switch WiFi with auto-rollback; commit finalises |
 | `shell_open` / `shell_close` | `pty?` | Ask the device to dial `/shell` (`pty:true` = interactive) / close it |
+| `identify` | — | Take the whole ring for 30s so a person can find this Echo; sent only if `identify_ring`. No payload and no duration: the device owns the 30s, and a second `identify` while one runs extends it. Overrides mute, the volume arc, the link pulse and every turn animation, which keep their state underneath and get the ring back afterwards |
 | `play_cue` | `cue` | Play a cue the device generates itself. Only `"wake"` today, sent when `wakeSound` is on and a wake outside a private-listening session has won arbitration; unknown names are ignored |
 | `music_flush` / `speaker_flush` | — | Flush the music / voice buffer (barge-in uses `speaker_flush`) |
 | `sendspin_token_request` | — | Ask for the Sendspin pairing token, for the dashboard to show on an admin's request; answered with `sendspin_token` |
+| `ping` | `id?` | RTT probe. With an `id` the device answers `pong` with the same `id` and its `mono` clock; without one, a bare `pong` |
 
 **Eine SSID sind 0–32 beliebige Bytes**, ein Name allein kann ein Netz also
 nicht immer adressieren. `ssid` ist zur Anzeige da (ungültiges UTF-8 wird als
@@ -262,12 +275,25 @@ einzelne globale Tabelle lesen.
 
 | Code | Name | Bedeutung |
 |------|------|---------|
-| `0x01` | mic | Mic PCM chunk (mono `S16_LE`, 16 kHz) |
+| `0x01` | mic | `[0x01][seq u16 BE][PCM]`: mic PCM chunk (mono `S16_LE`, 16 kHz) |
 | `0x04` | VAD-end | Bounded turn: speech was detected, then ended |
 | `0x05` | no-speech-timeout | Bounded turn: no speech ever detected before the timeout |
 | `0x06` | ble adverts | Batch of scanned BLE advertisements — **only if the controller announced `ble_adverts_data`** |
 | `0x07` | session audio | `[0x07][session u32 BE][seq u16 BE][PCM]` — private-listening audio, **only if the controller announced `listen_session`** |
 | `0x08` | ble gatt | One JSON result or event of the Bluetooth connection bridge — **only if the controller announced `ble_connect`** |
+| `0x09` | turn audio, Opus | `[0x09][session u32 BE][seq u16 BE][speech u8][packet]` — one 80 ms frame of turn audio as one Opus packet (RFC 6716, 16 kHz mono), **only if the controller announced `opus_turns`** |
+| `0x0B` | wake clip | `[0x0B][session u32 BE][seq u16 BE][flags][PCM]` — the audio up to a wake (at most 2 s, 16 kHz mono), sent after its session closes; `flags` bit 0 marks the last frame. **Only if the controller announced `wake_clip`** and `wakeClipUpload` is on |
+
+`0x09` stands for the raw frame it replaces, with that frame's sequence number:
+a non-zero session is a `0x07` frame, session 0 a `0x01` frame of a bounded
+turn. Both ends reset their codec when the session changes and at sequence 0,
+so a sender starts each mic stream and each session with a fresh encoder. The
+bounded-turn sentinels stay on `0x01`. `speech` is the Echo's own probability
+that the frame holds speech, 0-255 for 0-1, measured before encoding: the
+controller's speech gate uses it as is, because quiet whispers do not score as
+speech once decoded. A sender with no speech model sends raw frames. The always-on wake stream is never
+encoded, because the controller scores it. A sender may drop back to raw frames
+at any time; a controller without libopus does not announce the feature.
 
 `0x04`/`0x05` lassen sich gefahrlos doppelt verwenden, weil Wiedergabe-Frames
 nur zum Gerät und Aufnahme-Frames nur von ihm fließen. Die beiden
@@ -402,38 +428,52 @@ config push"):
 ```
 vadThreshold, vadSpeechMs, vadSilenceMs,
 owwThreshold, owwModel, owwSpeexNs, owwOnDevice,
-adcDigitalGain, adcMicpga, micGainDb,
+wakeClipCapture, wakeClipKeep, wakeClipMinScore,
+adcDigitalGain, adcMicpga, micGainDb, wakeMic,
 startupVolume,
 beamAngle, beamformingEnabled,
-aecEnabled, aecDelayMs, aecTailMs, agcEnabled, nsAsr,
+aecEnabled, aecDelayMs, aecTailMs, aecRefSource, agcEnabled, nsAsr,
 bargeInEnabled, bargeInThreshold,
 bleProxyEnabled, bleProxyConnections,
-sendspinEnabled, sendspinUnpaired, sendspinName,
+sendspinEnabled, sendspinUnpaired,
 eqBands, eqLoudness, limiterEnabled, limiterThreshold, limiterRelease,
 bassGuardEnabled, bassGuardDb,
 ledScene, ledListenColor, ledThinkColor,
 meterAttack, meterDecay, meterFloor, meterGamma, meterRef, meterCurve,
-wakeArbitrationMs, duckDb, responseLevel,
+wakeArbitrationMs, followUpTimeoutS, duckDb, responseLevel, remoteVolumeArc,
 buttonSingleTapEvent, buttonMultiTapMs,
-owwOnDevice, saveUtterances, streamReply,
-wakeSound, wakeSoundLevel, volumeButtonSound
+saveUtterances, streamReply,
+wakeSound, wakeSoundLevel, volumeButtonSound,
+consolePassword, consoleTimeoutMin, sshEnabled, sshAuthorizedKeys
 ```
+
+The message also carries fields that are not stored config: `owwMinFrames`,
+`hasBeamforming`, `sendspinName` and `listeningAnim`. The device acts on
+the ring keys (`led*`, `meter*`) only through `listeningAnim`.
 
 `wakeWordEnabled` is sent on its own, not with the stored config: it is
 Home Assistant's per-Echo picker state, pushed on connect and on change to
 firmware announcing `wake_word_off`. A pointer, because false is the value
 that matters.
 
-Not every field is acted on by the device. The output-chain keys (`limiter*`,
-`bassGuard*`), `eq*`, `saveUtterances`, `streamReply`, `wakeArbitrationMs`, and the
-`button*` timing keys are **controller-side** — that processing happens before the audio
-reaches the wire, or is used only for config scoping. `owwOnDevice` is both
-controller-consumed (scoping) and device-acted. `sendspinName` is not a
-stored setting: it is the device's label, added to the push at registration
-and sent alone on a rename, because Music Assistant lists the player by it. A
-new board only needs to
-implement the keys relevant to hardware it actually has; unknown keys are
-ignored, which is the correct degrade.
+`owwModel2` is a pointer for the same reason: `""` takes an Echo back to one
+wake word. `owwThreshold2` is its bar, resolved by the controller as
+`owwThreshold` is (`em_wake_bar`); a device given none uses `owwThreshold`.
+
+Not every field is acted on by the device. `owwSpeexNs`, `nsAsr`,
+`saveUtterances`, `streamReply`, `wakeArbitrationMs`, `followUpTimeoutS`, the `wakeClip*` keys
+and the `button*` timing keys are **controller-side**: the device receives
+and ignores them. The output-chain keys (`eq*`, `limiter*`, `bassGuard*`) are
+applied by the device when both sides announce `output_chain`, and by the
+controller before the audio reaches the wire otherwise. `owwOnDevice` is both
+controller-consumed (scoping) and device-acted. `controllerEndpoints` is
+fleet-only; the device reads it from the `controller.json` file the
+controller's payload sync writes, not from this message.
+`sendspinName` is not a stored setting: it is the device's label, added to
+the push at registration and sent alone on a rename, because Music Assistant
+lists the player by it. A new board only needs to implement the keys
+relevant to hardware it actually has; unknown keys are ignored, which is the
+correct degrade.
 
 ## Link-Authentifizierung und TLS
 

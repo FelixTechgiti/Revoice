@@ -54,6 +54,7 @@ import em_limiter
 import em_mbc
 import em_outchain
 import em_tasks
+import em_wire
 
 log = logging.getLogger("revoice.player")
 # Under `echomuse.` on purpose (#378). It was the bare name "player", which
@@ -62,11 +63,12 @@ log = logging.getLogger("revoice.player")
 # only by accident: with DEBUG unset the root level is INFO and a logger
 # with no level of its own inherits that.
 
-SPEAKER_RATE  = 48000
-SPEAKER_BYTES = 4096                     # bytes per 0x02 period (mono S16)
+# The music plane's frames are the voice plane's: one definition (em_wire).
+SPEAKER_RATE  = em_wire.SPEAKER_RATE
+SPEAKER_BYTES = em_wire.SPEAKER_BYTES    # bytes per 0x02 period (mono S16)
 BYTES_PER_SEC = SPEAKER_RATE * 2
-SPEAKER_FRAME_TYPE = 0x02
-SPEAKER_EOS_TYPE   = 0x03
+SPEAKER_FRAME_TYPE = em_wire.SPEAKER_FRAME_TYPE
+SPEAKER_EOS_TYPE   = em_wire.SPEAKER_EOS_TYPE
 
 # Music rides its own plane on firmware that can mix (the "audio_mix"
 # capability), so a voice turn ducks it instead of pausing it. On older
@@ -256,7 +258,32 @@ def reported_state(device_id: str) -> str:
     return s.state
 
 
+# Media URLs come from Home Assistant's play_media and go straight to ffmpeg,
+# whose build accepts many more schemes than music needs. Only http(s) is
+# played, and ffmpeg is given a protocol whitelist too, so a playlist cannot
+# pull in another scheme (2026-12-19).
+MEDIA_SCHEMES = ("http", "https")
+FFMPEG_PROTOCOLS = "http,https,tcp,tls,crypto,hls"
+
+
+def media_url_problem(url) -> str | None:
+    """Why `url` may not be played, or None."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return "not a URL"
+    if parts.scheme.lower() not in MEDIA_SCHEMES:
+        return f"scheme {parts.scheme or '(none)'!r} is not http or https"
+    if not parts.netloc:
+        return "no host"
+    return None
+
+
 async def play(device_id: str, url: str) -> None:
+    problem = media_url_problem(url)
+    if problem:
+        log.warning(f"[{device_id}] refusing media URL: {problem}")
+        return
     s = _session(device_id)
     async with s._command_lock:
         if s.owned_by_turn:
@@ -531,6 +558,7 @@ class MediaSession:
             args += ["-tls_verify", "1"]
         if position_s > 0.5:
             args += ["-ss", f"{position_s:.2f}"]
+        args += ["-protocol_whitelist", FFMPEG_PROTOCOLS]
         args += ["-i", url, "-f", "s16le", "-acodec", "pcm_s16le",
                  "-ac", "1", "-ar", str(SPEAKER_RATE), "-"]
         return await asyncio.create_subprocess_exec(
@@ -786,7 +814,7 @@ class MediaSession:
             await self._push_state()
 
             while True:
-                # Config is pushed live (_apply_live_config), so re-read it
+                # Config is pushed live (em_device_config.apply_live_config), so re-read it
                 # per chunk. update() compares before it touches anything, so
                 # the steady-state cost is a tuple comparison ~23×/s.
                 #

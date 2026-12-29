@@ -1,504 +1,610 @@
 package outchain
 
-// Chain is the whole output path — EQ, bass guard, limiter — plus the thing
-// the controller-side reference does not have: PARAMETER CHANGES THAT DO NOT
-// CLICK.
-//
-// That is requirement R4 in docs/audio-states.md section 8, and it is a
-// deal-breaker rather than a nicety (Wil, 2026-08-22): device-side shaping
-// exists so a change is audible in ~43ms instead of ~4s, and a control that
-// clicks every time you touch it is not usable for tuning by ear however fast
-// it responds.
-//
-// WHY THIS IS A LAYER RATHER THAN A CHANGE TO THE STAGES. EQ, BassGuard and
-// Limiter are faithful ports, agreeing with the controller's Python bit for
-// bit including at parameter changes, and internal/outchain/fixture pins that.
-// Smoothing here would break that agreement and remove the only evidence the
-// port is correct. So the stages keep reference behaviour, Chain adds the
-// divergence, and the divergence gets its own tests.
-//
-// UPDATING IN PLACE IS NECESSARY AND NOT SUFFICIENT — the mistake worth not
-// repeating. Keeping filter state across a coefficient change (which the
-// stages do) avoids the transient from REBUILDING a filter. It does nothing
-// about the transient from the coefficients themselves changing under a
-// running filter. And the obvious fix is a trap: interpolating raw biquad
-// coefficients between two stable filters can pass through unstable
-// intermediate states, so naive smoothing does not click, it blows up.
-//
-// The answer is to interpolate the AUDIO, never the coefficients. Two complete
-// chains run in parallel — the current one, and a clone carrying the same
-// filter state with the new parameters applied — and the output crossfades
-// from one to the other. Neither is ever interpolated, so it is
-// unconditionally stable whatever the parameters do.
+import (
+	"fmt"
+	"math"
+	"strings"
+	"sync"
+	"sync/atomic"
 
-// fadeMS is how long a parameter change takes to complete.
-//
-// Long enough that no step is audible, short enough that a slider still feels
-// direct: at 40ms a change lands within two ALSA periods, so the total
-// perceived latency of a tweak stays under ~85ms — still two orders of
-// magnitude better than the ~4s the controller-side chain costs.
-const fadeMS = 40.0
+	"github.com/wilbowes/EchoMuse/pkg/board"
+)
 
-// Params is the whole chain's settable state — seven config keys describing
-// the audio, plus one describing when to bypass part of it.
+// Params is the chain's whole configuration. Defaults match
+// em_db.DEFAULT_DEVICE_CONFIG.
 type Params struct {
-	// Bands is an ARRAY, not a slice, so Params is comparable and copies by
-	// value: the chain hands parameter sets between goroutines and keeps a
-	// clone of the one it is fading from, and a shared backing array there
-	// would be aliasing nothing in the type says is there.
 	Bands              [NumBands]float64
 	Loudness           bool
-	LimiterEnabled     bool
-	LimiterThresholdDB float64
-	LimiterReleaseMS   float64
 	GuardEnabled       bool
-	GuardDB            float64
-
-	// GuardBypassOnJack turns the bass guard off while a plug is in the
-	// headphone jack. Policy rather than audio: it is resolved by ForJack
-	// before any of this reaches a filter.
-	//
-	// The guard is Amazon's voicing for the 1.5" internal driver — it removes
-	// low frequencies that driver cannot deliver, measured at -28.6dB at
-	// 31.5Hz and -19.0dB at 63Hz with the shipped -30dB setting (#231). With
-	// a plug in, that driver is not in the signal path: the jack's switch
-	// contacts divert the signal physically, which internal/bindings/jack
-	// records as measured rather than assumed. A protection stage guarding a
-	// load that is not connected is just a low-cut, and into a real amplifier
-	// it is the difference between a system and "nur Mitteltöne".
-	//
-	// DEFAULT OFF, and that is the considered half. device/CLAUDE.md records
-	// Ext_Speaker_Amp_Switch observed Off while the internal speaker was
-	// audibly playing, and that observation has not been retested since the
-	// jack gain fix. If the control does not gate the internal driver, a
-	// device with a plug in is still feeding it — and bypassing the guard
-	// automatically would then send unguarded bass to a 1.5" driver on every
-	// device in the fleet, on the strength of an untested assumption. A
-	// setting costs the one user with a hi-fi one toggle and costs everybody
-	// else nothing.
-	//
-	// The limiter is deliberately NOT part of this. It measured as
-	// contributing nothing at -12dBFS and it is the only thing standing in
-	// front of the dashboard's +/-12dB faders.
-	GuardBypassOnJack bool
+	GuardDb            float64
+	LimiterEnabled     bool
+	LimiterThresholdDb float64
+	LimiterReleaseMs   float64
+	// StockSound adds the board's voicing: the driver correction and the
+	// three compressor bands above the guard (#229). It has no effect on a
+	// board with no voicing. The device's volume law and order change with
+	// it; see speaker.PcmSpeaker.
+	StockSound bool
 }
 
-// ForJack resolves the pushed configuration against the plug position, and
-// returns what the chain should actually run.
-//
-// It clears GuardBypassOnJack on the way out, so everything a Chain ever sees
-// is already resolved and Equal is comparing audio against audio. Feeding
-// UNRESOLVED parameters to SetParams is therefore a bug rather than a
-// conservative choice: Equal ignores the policy field (see below), so a change
-// to the setting alone would be dropped. The single call site is
-// PcmSpeaker.SetOutputChain, which resolves on every push and again on every
-// jack transition.
-//
-// An UNKNOWN plug position is passed as false by that call site, which keeps
-// the guard on. That is the conservative direction and the same answer
-// jack.Inserted() gives for absent hardware: a device we know nothing about
-// behaves exactly as one with no jack always has.
-func (p Params) ForJack(inserted bool) Params {
-	if inserted && p.GuardBypassOnJack {
-		p.GuardEnabled = false
-	}
-	p.GuardBypassOnJack = false
-	return p
-}
-
-// Equal reports whether two parameter sets would produce identical audio, so
-// a redundant push costs one comparison rather than a crossfade. The
-// controller re-sends the whole config on every change and on every reconnect.
-func (p Params) Equal(o Params) bool {
-	// GuardBypassOnJack is deliberately zeroed on both sides rather than
-	// compared: it is policy, not audio, and ForJack has already turned it
-	// into a GuardEnabled above. Comparing it would report a difference no
-	// listener can hear and buy a crossfade for it.
-	p.GuardBypassOnJack, o.GuardBypassOnJack = false, false
-	return p == o
-}
-
-// stages is one complete signal path. Cloning one gives a second path with
-// identical state, which is what makes the crossfade seamless: the clone is
-// not a cold filter fading in, it is the same filter continuing with different
-// coefficients.
-type stages struct {
-	eq    *EQ
-	guard *BassGuard
-	lim   *Limiter
-}
-
-func newStages(sampleRate int, p Params) *stages {
-	return &stages{
-		eq:    NewEQ(sampleRate, p.Bands[:], p.Loudness),
-		guard: NewBassGuard(sampleRate, p.GuardDB, p.GuardEnabled),
-		lim: NewLimiter(sampleRate, p.LimiterThresholdDB,
-			p.LimiterReleaseMS, p.LimiterEnabled),
+// DefaultParams mirrors the controller's defaults, so a device that has not
+// yet had a config push sounds the way the controller would have made it.
+func DefaultParams() Params {
+	return Params{
+		GuardEnabled:       true,
+		GuardDb:            -30,
+		LimiterEnabled:     true,
+		LimiterThresholdDb: -1,
+		LimiterReleaseMs:   150,
+		// Always on for the speaker (#229); there is no key to turn it
+		// off. chainForJack clears it while a plug is in.
+		StockSound: true,
 	}
 }
 
-// process runs the chain in its load-bearing order: EQ, then guard, then
-// limiter. Limiting first would spend gain reduction on bass that is about to
-// be discarded, pulling the midrange down for no reason — measured at 0.5dB on
-// a 50Hz + 1kHz mix.
-func (s *stages) process(x []float64) []float64 {
-	s.eq.Process(x)
-	s.guard.Process(x)
-	return s.lim.Process(x)
-}
-
-// clone copies the path including every piece of carried state, then applies
-// the new parameters to the copy.
-func (s *stages) clone(p Params) *stages {
-	c := &stages{
-		eq:    s.eq.clone(),
-		guard: s.guard.clone(),
-		lim:   s.lim.clone(),
-	}
-	c.eq.SetBands(p.Bands[:], p.Loudness)
-	c.guard.SetParams(p.GuardDB, p.GuardEnabled)
-	c.lim.SetParams(p.LimiterThresholdDB, p.LimiterReleaseMS, p.LimiterEnabled)
-	return c
-}
-
-// NewChain builds the output chain.
-func NewChain(sampleRate int, p Params) *Chain {
-	return &Chain{
-		fs:       float64(sampleRate),
-		fadeLen:  max(1, int(float64(sampleRate)*fadeMS/1000.0)),
-		cur:      newStages(sampleRate, p),
-		curP:     p,
-		rate:     sampleRate,
-		fadePos:  -1,
-		haveNext: false,
-	}
-}
-
-// Chain is the output path plus click-free parameter changes.
-type Chain struct {
-	fs      float64
-	rate    int
-	fadeLen int
-
-	cur  *stages
-	curP Params
-
-	next  *stages
-	nextP Params
-
-	// fadePos is -1 when not fading, else how many samples of the fade have
-	// been emitted.
-	fadePos  int
-	haveNext bool
-
-	// pending holds the LATEST target requested while a fade is running.
-	// Dragging a slider produces a stream of changes; restarting the fade on
-	// each would mean it never completes, and snapping to each would
-	// reintroduce exactly the step this exists to remove. So the current fade
-	// always runs to completion and the newest request is applied next.
-	pending     Params
-	havePending bool
-
-	// active is the ack-negotiated gate — see SetActive. Set from the
-	// control plane and read by Process on the audio goroutine; both run
-	// under the speaker's own lock (bindings/speaker/outputchain.go), which
-	// is what keeps this a plain bool.
-	active bool
-
-	scratch []float64
-	// wide is ProcessFloat's de-interleaved working buffer.
-	wide []float64
-}
-
-// SetParams requests a parameter change. It never blocks and never touches the
-// audio path — the change is applied by the next Process call.
-func (c *Chain) SetParams(p Params) {
-	if c.haveNext {
-		if !p.Equal(c.nextP) {
-			c.pending, c.havePending = p, true
-		} else {
-			c.havePending = false
-		}
-		return
-	}
-	if p.Equal(c.curP) {
-		return
-	}
-	c.startFade(p)
-}
-
-func (c *Chain) startFade(p Params) {
-	c.next = c.cur.clone(p)
-	c.nextP = p
-	c.haveNext = true
-	c.fadePos = 0
-}
-
-// Fading reports whether a parameter change is currently in flight.
-func (c *Chain) Fading() bool { return c.haveNext }
-
-// Process runs one chunk and returns the samples to emit.
-//
-// The returned slice is valid only until the next call.
-func (c *Chain) Process(x []float64) []float64 {
-	if len(x) == 0 {
-		return nil
-	}
-	// Inactive is a passthrough, bit for bit: the caller's own slice back,
-	// untouched. See SetActive — while the controller still shapes, anything
-	// done here is the second of two chains.
-	if !c.active {
-		return x
-	}
-	if !c.haveNext {
-		return c.cur.process(x)
-	}
-
-	// Both paths must see the SAME input, so the old one cannot be given a
-	// buffer the new one has already modified in place.
-	if cap(c.scratch) < len(x) {
-		c.scratch = make([]float64, len(x))
-	}
-	c.scratch = c.scratch[:len(x)]
-	copy(c.scratch, x)
-
-	oldOut := c.cur.process(x)
-	newOut := c.next.process(c.scratch)
-
-	n := len(oldOut)
-	if len(newOut) < n {
-		n = len(newOut)
-	}
-
-	// LINEAR CROSSFADE, NOT EQUAL-POWER, AND THAT IS DELIBERATE.
-	//
-	// Equal-power (cos/sin) is the reflexive choice and is wrong here. It
-	// preserves level when the two sources are UNCORRELATED, because their
-	// powers add. These two are the same signal through two very similar
-	// filters, so they are almost perfectly correlated and their AMPLITUDES
-	// add — an equal-power fade would push the sum up by as much as 3dB in
-	// the middle, producing an audible bulge on every parameter change. A
-	// linear fade is what holds the level constant for correlated sources.
-	for i := 0; i < n; i++ {
-		t := float64(c.fadePos+i) / float64(c.fadeLen)
-		if t > 1 {
-			t = 1
-		}
-		oldOut[i] = oldOut[i]*(1-t) + newOut[i]*t
-	}
-
-	c.fadePos += n
-	if c.fadePos >= c.fadeLen {
-		c.cur, c.curP = c.next, c.nextP
-		c.next, c.haveNext = nil, false
-		c.fadePos = -1
-		if c.havePending {
-			p := c.pending
-			c.havePending = false
-			if !p.Equal(c.curP) {
-				c.startFade(p)
+// String is the one-line description em_eq.describe_chain gives, so device
+// and controller logs read the same way.
+func (p Params) String() string {
+	eqs := "flat"
+	if !isFlat(p.Bands, false) {
+		parts := make([]string, NumBands)
+		for i, b := range p.Bands {
+			if b == 0 {
+				parts[i] = "0"
+			} else {
+				parts[i] = fmt.Sprintf("%+g", b)
 			}
 		}
+		eqs = strings.Join(parts, "/")
 	}
-	return oldOut[:n]
-}
-
-// Flush emits the limiter's held tail at end of stream.
-//
-// Taken from whichever path is authoritative: mid-fade that is the OUTGOING
-// one, since it is the path whose output the listener has mostly been hearing
-// and whose tail is contiguous with it. A stream ending inside a 40ms fade is
-// a corner, and continuity matters more than which parameters the last 5ms
-// used.
-func (c *Chain) Flush() []float64 {
-	out := c.cur.lim.Flush()
-	if c.haveNext {
-		c.next.lim.Flush()
+	boost := "off"
+	if p.Loudness {
+		boost = "on"
+	}
+	guard := "off"
+	if p.GuardEnabled {
+		guard = fmt.Sprintf("%gdB", math.Min(p.GuardDb, 0))
+	}
+	lim := "off"
+	if p.LimiterEnabled {
+		lim = fmt.Sprintf("%gdB/%gms", math.Min(p.LimiterThresholdDb, 0), p.LimiterReleaseMs)
+	}
+	out := fmt.Sprintf("eq=%s speech_boost=%s guard=%s limiter=%s", eqs, boost, guard, lim)
+	if p.StockSound {
+		out += " stock_sound=on"
 	}
 	return out
 }
 
-// MaxReductionDB reports the worst gain reduction each dynamic stage has
-// applied — the instrument for whether a law engaged at all. `0.00` means
-// running but idle, which is a completely different state from bypassed and
-// indistinguishable from a listening seat.
-func (c *Chain) MaxReductionDB() (limiter, guard float64) {
-	return c.cur.lim.MaxReductionDB, c.cur.guard.MaxReductionDB()
-}
-
-// ─── State cloning ───────────────────────────────────────────────────────────
+// Chain runs EQ → bass guard → limiter on stereo S16_LE periods.
 //
-// Each clone must copy carried state, not just configuration. A clone with
-// cold filters would fade in a startup transient, which is the artefact this
-// whole mechanism exists to avoid.
-
-func (e *EQ) clone() *EQ {
-	c := &EQ{fs: e.fs, flat: e.flat}
-	c.sections = append([]biquad(nil), e.sections...)
-	return c
-}
-
-func (g *BassGuard) clone() *BassGuard {
-	c := &BassGuard{
-		fs:      g.fs,
-		enabled: g.enabled,
-		lp:      append([]biquad(nil), g.lp...),
-		hp:      append([]biquad(nil), g.hp...),
-	}
-	bg := *g.bass
-	c.bass = &bg
-	return c
-}
-
-func (l *Limiter) clone() *Limiter {
-	c := &Limiter{
-		fs:             l.fs,
-		enabled:        l.enabled,
-		thresholdDB:    l.thresholdDB,
-		thresh:         l.thresh,
-		releaseMS:      l.releaseMS,
-		slew:           l.slew,
-		lookahead:      l.lookahead,
-		gainDB:         l.gainDB,
-		MaxReductionDB: l.MaxReductionDB,
-		Clipped:        l.Clipped,
-	}
-	c.tail = append([]float64(nil), l.tail...)
-	return c
-}
-
-// DefaultParams is what the chain runs on before any config arrives.
+// Order is em_eq's: the guard removes excursion the driver cannot deliver,
+// THEN the limiter catches what is left. Limiting first would spend gain
+// reduction on bass about to be thrown away.
 //
-// It MIRRORS the controller's DEFAULT_DEVICE_CONFIG, and that is the whole
-// point of it being here rather than inline at the call site: a device that
-// announces `output_chain` shapes its own audio from the first period, before
-// the config push lands, so these values are what plays during that window.
-// A device that sounded different for the first seconds after every reconnect
-// would be a fault nobody could attribute. `tests/test_outchain_standdown.py`
-// reads this function and compares it against em_db.DEFAULT_DEVICE_CONFIG.
+// The processing is MONO unless the caller permits stereo: L and R are
+// averaged, processed once and written back to both. The controller's wire
+// is mono and toStereo duplicates it, so the average is exact on everything
+// it sends, and processing two identical channels would double the cost for
+// nothing. The Dot 2's internal speaker plays only the RIGHT channel, so
+// while it may be heard, L != R must never reach the DAC: the average is
+// that guarantee whenever the chain is active.
 //
-// Bands and Loudness are deliberately absent: Go's zero values are flat and
-// off, which is what the controller stores.
-func DefaultParams() Params {
-	return Params{
-		GuardEnabled:       true,
-		GuardDB:            -30,
-		LimiterEnabled:     true,
-		LimiterThresholdDB: -1,
-		LimiterReleaseMS:   150,
-	}
+// Stereo (#273, Sendspin with a plug known to be in the jack) is permitted by
+// SetStereo, and never with stock sound, whose voicing is for the internal
+// driver. Permitted, the chain goes per channel on the first period whose
+// channels differ: EQ on each, the bass guard and the limiter LINKED (one
+// gain from the louder side on both, so neither moves the image), the right
+// channel's state started from the left's, which is what it would have held
+// on the dual-mono audio before. On L == R that path computes exactly what
+// the mono one does, so the switch is not heard. It goes back to mono on the
+// reset after silence, or when the permission is withdrawn, the two sides'
+// state then folded to their mean so the output carries on without a step.
+// ProcessWide (the stock-sound entry point) is always mono.
+//
+// INACTIVE, the chain is a passthrough whatever the permission, and L != R
+// in is L != R out. The guarantee then rests on the caller: the speaker
+// tells the Sendspin player the same thing it tells the chain, and the
+// player emits L != R only when told it may.
+//
+// Process runs on the ALSA write goroutine only. SetParams and SetActive may
+// be called from anywhere; they take effect at the next period.
+type Chain struct {
+	fs float64
+
+	active atomic.Bool // false: Process is a passthrough
+
+	mu      sync.Mutex
+	pending *Params // set by SetParams, taken by Process
+
+	// volume is the device level the voicing's volume filters follow, set
+	// by SetVolume; volApplied is the one they were last designed for.
+	volume     atomic.Int64
+	volApplied int64
+
+	// Owned by the ALSA goroutine.
+	params  Params
+	voicing *board.Voicing // nil: StockSound is never in force
+	eq      eq
+	guard   *bassGuard
+	corr    correction
+	lim     *limiter
+	idle    bool // state is all zero and input is silence
+	running bool // active on the previous period
+
+	// Stereo (#273). stereoOn is the caller's permission, SetStereo's;
+	// permit is it as read for this period, and false under stock sound;
+	// stereo says the left and right are being processed apart, and eqR is
+	// the right channel's EQ while they are (the guard and the limiter hold
+	// their own right-channel state).
+	stereoOn atomic.Bool
+	permit   bool
+	stereo   bool
+	eqR      eq
 }
 
-// New builds a chain at DefaultParams, INACTIVE.
-//
-// Inactive is the state every device starts in and the state it stays in
-// under a controller that still shapes the audio itself. See SetActive.
+// New builds a chain at the given sample rate, inactive, with DefaultParams
+// and biscuit's bass band and voicing.
 func New(sampleRate int) *Chain {
-	c := NewChain(sampleRate, DefaultParams())
+	return NewFor(sampleRate, DefaultGuardBand, board.BiscuitVoicing())
+}
+
+// NewFor is New with the board's own bass band and voicing (nil for none).
+func NewFor(sampleRate int, band GuardBand, v *board.Voicing) *Chain {
+	fs := float64(sampleRate)
+	c := &Chain{
+		fs:      fs,
+		voicing: v,
+		eq:      eq{fs: fs},
+		eqR:     eq{fs: fs},
+		guard:   newBassGuard(fs, band),
+		corr:    newCorrection(fs, v),
+		lim:     newLimiter(fs),
+		idle:    true,
+	}
+	c.volume.Store(127)
+	c.volApplied = 127
+	c.apply(DefaultParams())
 	return c
 }
 
-// SetActive turns processing on or off, and is the device's half of a
-// negotiation that runs BOTH WAYS.
-//
-// The device announcing `output_chain` says it CAN run the chain. It may only
-// run it once the controller's ack carries the same feature, which is the
-// controller saying it has stopped — either half alone keeps the old path,
-// and both together must never process the same audio twice. Two chains in
-// series is two limiters in series: the second works against gain reduction
-// the first already applied, and the bass guard's law fires against a signal
-// its own band has already been removed from.
-//
-// Off is a passthrough, bit for bit. Crossing in either direction resets the
-// stages, because state learnt on one side of the handover belongs to audio
-// the other side never processed.
-func (c *Chain) SetActive(on bool) {
-	if on == c.active {
-		return
-	}
-	c.active = on
-	c.reset()
+// SetActive turns processing on or off. Off is a passthrough, which is what
+// a device must do while its controller is still processing the audio itself:
+// the chain applied twice is a doubled EQ curve and a second limiter.
+func (c *Chain) SetActive(on bool) { c.active.Store(on) }
+
+// Active reports whether the chain is processing.
+func (c *Chain) Active() bool { return c.active.Load() }
+
+// SetStereo permits (true) or forbids per-channel processing, from the next
+// period (#273). The speaker permits it only while a plug is known to be in
+// the jack: the internal speaker plays the right channel alone. Forbidden,
+// an active chain writes L == R whatever it is given.
+func (c *Chain) SetStereo(on bool) { c.stereoOn.Store(on) }
+
+// SetParams queues a new configuration for the next period. Everything is
+// updated in place — filter states, the limiter's delay line and its gain
+// carry across — so a change mid-song does not click.
+func (c *Chain) SetParams(p Params) {
+	c.mu.Lock()
+	c.pending = &p
+	c.mu.Unlock()
 }
 
-// Active reports whether the chain is shaping.
-func (c *Chain) Active() bool { return c.active }
+func (c *Chain) apply(p Params) {
+	// Cleared rather than ignored, so everything downstream (the speaker's
+	// volume law, the log line) reads what is in force.
+	p.StockSound = p.StockSound && c.voicing != nil
+	c.params = p
+	c.eq.set(p.Bands, p.Loudness)
+	c.eqR.set(p.Bands, p.Loudness)
+	// The voicing was tuned with the guard on, and drives the chain past
+	// full scale near the top, so the profile does not let it be turned off.
+	c.guard.enabled = p.GuardEnabled || p.StockSound
+	c.guard.floorDb = math.Min(p.GuardDb, 0)
+	if p.StockSound {
+		c.guard.floorDb = math.Min(c.guard.floorDb, c.voicing.BassFloorDb)
+	}
+	c.lim.enabled = p.LimiterEnabled
+	// The profile's extra filters start cold when it turns on (one phase
+	// step at a rare config change), and are dropped when it turns off so
+	// the default path stays bit-exact.
+	switch {
+	case p.StockSound && c.guard.upper == nil:
+		c.guard.upper = newUpperBands(c.fs, c.voicing)
+		c.guard.hold = newHoldMin(c.voicing.BassHoldMs, c.fs)
+		c.corr.reset()
+	case !p.StockSound:
+		c.guard.upper = nil
+		c.guard.hold = nil
+	}
+	c.lim.setParams(p.LimiterThresholdDb, p.LimiterReleaseMs, c.fs)
+}
 
-// reset drops every carried state and any fade in flight.
+// SetVolume tells the chain the device level (0..127), for a voicing whose
+// EQ follows the volume. It takes effect at the next period.
+func (c *Chain) SetVolume(level int) { c.volume.Store(int64(level)) }
+
+// takePending applies a queued SetParams. Returns the params that are now in
+// force and whether they changed.
+func (c *Chain) takePending() (Params, bool) {
+	c.mu.Lock()
+	p := c.pending
+	c.pending = nil
+	c.mu.Unlock()
+	if p == nil {
+		return c.params, false
+	}
+	prev := c.params
+	c.apply(*p)
+	changed := c.params != prev
+	return c.params, changed
+}
+
+// Idle reports whether processing a silent period would return silence
+// unchanged, so the caller can skip it. True while inactive.
+func (c *Chain) Idle() bool {
+	return !c.active.Load() || c.idle
+}
+
+// Process runs the chain over one stereo S16_LE period, IN PLACE, and returns
+// the same buffer. The caller must own buf — never pass a shared silence
+// buffer.
+//
+// The first return is non-nil only when a queued SetParams changed the chain
+// on this period, so the caller can log what the audio is now going through.
+func (c *Chain) Process(buf []byte) (applied *Params) {
+	applied, active := c.beginProcess(true)
+	if !active {
+		return applied
+	}
+	if c.permit && !c.stereo && !dualMono(buf) {
+		c.engage()
+	}
+	if c.stereo {
+		c.processStereo(buf)
+		return applied
+	}
+
+	frames := len(buf) / 4
+	silentIn, silentOut := true, true
+	for i := 0; i < frames; i++ {
+		off := i * 4
+		l := int16(uint16(buf[off]) | uint16(buf[off+1])<<8)
+		r := int16(uint16(buf[off+2]) | uint16(buf[off+3])<<8)
+		if l != 0 || r != 0 {
+			silentIn = false
+		}
+		x := (float64(l) + float64(r)) / 2
+
+		x = c.eq.step(x)
+		if c.params.StockSound {
+			x = c.corr.step(x)
+		}
+		x = c.guard.step(x)
+		x = c.lim.step(x)
+
+		// Backstop, then truncation toward zero — np.clip(...).astype(int16)
+		// in the reference.
+		if x > ceiling {
+			x = ceiling
+		} else if x < -fullScale {
+			x = -fullScale
+		}
+		s := int16(x)
+		if s != 0 {
+			silentOut = false
+		}
+		lo, hi := byte(uint16(s)), byte(uint16(s)>>8)
+		buf[off], buf[off+1], buf[off+2], buf[off+3] = lo, hi, lo, hi
+	}
+
+	// A silent period that came out silent means every filter tail has
+	// decayed below one LSB. Zero the state and stop processing silence
+	// until audio returns — otherwise the chain runs flat out on an idle
+	// speaker, forever. The reset moves the output by less than one LSB.
+	if silentIn && silentOut {
+		c.reset()
+		c.idle = true
+	} else {
+		c.idle = false
+	}
+	return applied
+}
+
+// ProcessFloat is Process for a wide-precision interleaved stereo period.
+// fullScales contains one full-scale multiplier per frame. Samples are
+// normalised into the chain's ordinary S16 signal domain and returned to the
+// wide domain afterward. Keeping the chain's state normalised makes switching
+// between ordinary and boosted periods seamless, while the caller retains
+// headroom until the later master-volume stage.
+func (c *Chain) ProcessFloat(buf []float64, fullScales []float64) (applied *Params) {
+	applied, active := c.beginProcess(true)
+	if !active {
+		return applied
+	}
+	if c.permit && !c.stereo && !dualMonoFloat(buf) {
+		c.engage()
+	}
+	if c.stereo {
+		c.processFloatStereo(buf, fullScales)
+		return applied
+	}
+
+	frames := len(buf) / 2
+	silentIn, silentOut := true, true
+	for i := 0; i < frames; i++ {
+		l, r := buf[i*2], buf[i*2+1]
+		if l != 0 || r != 0 {
+			silentIn = false
+		}
+		scale := 1.0
+		if i < len(fullScales) && fullScales[i] > 0 {
+			scale = fullScales[i]
+		}
+		x := (l + r) / (2 * scale)
+		x = c.eq.step(x)
+		if c.params.StockSound {
+			x = c.corr.step(x)
+		}
+		x = c.guard.step(x)
+		x = c.lim.step(x)
+		if x > ceiling {
+			x = ceiling
+		} else if x < -fullScale {
+			x = -fullScale
+		}
+		x *= scale
+		if math.Abs(x) >= 1 {
+			silentOut = false
+		}
+		buf[i*2], buf[i*2+1] = x, x
+	}
+	if silentIn && silentOut {
+		c.reset()
+		c.idle = true
+	} else {
+		c.idle = false
+	}
+	return applied
+}
+
+// ProcessWide runs the chain over a stereo period at its TRUE level, which
+// may exceed full scale, and writes S16 to out. It is the stock-sound
+// profile's entry point: the volume is applied BEFORE the chain there, as on
+// stock, and near the top it puts the signal over full scale on purpose for the
+// compressors and limiter to bring back. Only the chain's output is clipped.
+// len(out) must be 2*len(in) bytes (stereo S16 for stereo float).
+func (c *Chain) ProcessWide(in []float64, out []byte) (applied *Params) {
+	applied, active := c.beginProcess(false)
+	frames := min(len(in)/2, len(out)/4)
+	silentIn, silentOut := true, true
+	for i := 0; i < frames; i++ {
+		l, r := in[i*2], in[i*2+1]
+		if l != 0 || r != 0 {
+			silentIn = false
+		}
+		x := (l + r) / 2
+		if active {
+			x = c.eq.step(x)
+			if c.params.StockSound {
+				x = c.corr.step(x)
+			}
+			x = c.guard.step(x)
+			x = c.lim.step(x)
+		}
+		if x > ceiling {
+			x = ceiling
+		} else if x < -fullScale {
+			x = -fullScale
+		}
+		s := int16(x)
+		if s != 0 {
+			silentOut = false
+		}
+		lo, hi := byte(uint16(s)), byte(uint16(s)>>8)
+		off := i * 4
+		out[off], out[off+1], out[off+2], out[off+3] = lo, hi, lo, hi
+	}
+	if !active {
+		return applied
+	}
+	if silentIn && silentOut {
+		c.reset()
+		c.idle = true
+	} else {
+		c.idle = false
+	}
+	return applied
+}
+
+// beginProcess takes what changed since the last period. stereoCapable is
+// whether the entry point has a per-channel path (ProcessWide has none).
+func (c *Chain) beginProcess(stereoCapable bool) (applied *Params, active bool) {
+	if p, changed := c.takePending(); changed {
+		applied = &p
+	}
+	if lv := c.volume.Load(); lv != c.volApplied {
+		c.volApplied = lv
+		c.corr.setVolume(float64(min(max(lv, 0), 127)) * 100 / 127)
+	}
+	active = c.active.Load()
+	if active != c.running {
+		// Entering or leaving: the chain's state belongs to audio it last
+		// saw, which is not the audio arriving now. Start clean.
+		c.reset()
+		c.running = active
+	}
+	// After takePending, so a period never runs per channel under params
+	// that have just turned stock sound on. Read once: the whole period
+	// follows one answer.
+	c.permit = stereoCapable && c.stereoOn.Load() && !c.params.StockSound
+	if c.stereo && !c.permit {
+		c.merge()
+	}
+	return applied, active
+}
+
+// engage starts per-channel processing, the right channel's state from the
+// left's: on the dual-mono audio until now the two would have been equal.
+func (c *Chain) engage() {
+	// Into eqR's own sections, which apply() keeps designed alongside eq's:
+	// nothing is allocated on the ALSA goroutine. clone only if the two
+	// ever disagree in shape.
+	if len(c.eqR.sections) == len(c.eq.sections) {
+		copy(c.eqR.sections, c.eq.sections)
+	} else {
+		c.eqR = c.eq.clone()
+	}
+	c.guard.split()
+	c.lim.split()
+	c.stereo = true
+}
+
+// merge ends per-channel processing without a reset, folding each stage's
+// two states to their mean, so the mono output that follows carries on from
+// where both sides were rather than stepping to one of them.
+func (c *Chain) merge() {
+	c.eq.merge(&c.eqR)
+	c.guard.merge()
+	c.lim.merge()
+	c.stereo = false
+}
+
+// dualMono reports whether every frame of a stereo S16_LE period has L == R.
+func dualMono(buf []byte) bool {
+	for off := 0; off+3 < len(buf); off += 4 {
+		if buf[off] != buf[off+2] || buf[off+1] != buf[off+3] {
+			return false
+		}
+	}
+	return true
+}
+
+// dualMonoFloat is dualMono for an interleaved float period.
+func dualMonoFloat(buf []float64) bool {
+	for i := 0; i+1 < len(buf); i += 2 {
+		if buf[i] != buf[i+1] {
+			return false
+		}
+	}
+	return true
+}
+
+// processStereo is Process's per-channel path. On L == R it computes what
+// the mono body computes, sample for sample; it is a sibling rather than a
+// shared body so the mono path's code stays exactly as it was. Stock sound
+// is never in force here (beginProcess), so there is no correction stage.
+func (c *Chain) processStereo(buf []byte) {
+	frames := len(buf) / 4
+	silentIn, silentOut := true, true
+	for i := 0; i < frames; i++ {
+		off := i * 4
+		l := int16(uint16(buf[off]) | uint16(buf[off+1])<<8)
+		r := int16(uint16(buf[off+2]) | uint16(buf[off+3])<<8)
+		if l != 0 || r != 0 {
+			silentIn = false
+		}
+		xl, xr := c.eq.step(float64(l)), c.eqR.step(float64(r))
+		xl, xr = c.guard.stepStereo(xl, xr)
+		xl, xr = c.lim.stepStereo(xl, xr)
+
+		if xl > ceiling {
+			xl = ceiling
+		} else if xl < -fullScale {
+			xl = -fullScale
+		}
+		if xr > ceiling {
+			xr = ceiling
+		} else if xr < -fullScale {
+			xr = -fullScale
+		}
+		sl, sr := int16(xl), int16(xr)
+		if sl != 0 || sr != 0 {
+			silentOut = false
+		}
+		buf[off], buf[off+1] = byte(uint16(sl)), byte(uint16(sl)>>8)
+		buf[off+2], buf[off+3] = byte(uint16(sr)), byte(uint16(sr)>>8)
+	}
+	if silentIn && silentOut {
+		c.reset()
+		c.idle = true
+	} else {
+		c.idle = false
+	}
+}
+
+// processFloatStereo is ProcessFloat's per-channel path; see processStereo.
+func (c *Chain) processFloatStereo(buf []float64, fullScales []float64) {
+	frames := len(buf) / 2
+	silentIn, silentOut := true, true
+	for i := 0; i < frames; i++ {
+		l, r := buf[i*2], buf[i*2+1]
+		if l != 0 || r != 0 {
+			silentIn = false
+		}
+		scale := 1.0
+		if i < len(fullScales) && fullScales[i] > 0 {
+			scale = fullScales[i]
+		}
+		xl, xr := l/scale, r/scale
+		xl, xr = c.eq.step(xl), c.eqR.step(xr)
+		xl, xr = c.guard.stepStereo(xl, xr)
+		xl, xr = c.lim.stepStereo(xl, xr)
+		if xl > ceiling {
+			xl = ceiling
+		} else if xl < -fullScale {
+			xl = -fullScale
+		}
+		if xr > ceiling {
+			xr = ceiling
+		} else if xr < -fullScale {
+			xr = -fullScale
+		}
+		xl *= scale
+		xr *= scale
+		if math.Abs(xl) >= 1 || math.Abs(xr) >= 1 {
+			silentOut = false
+		}
+		buf[i*2], buf[i*2+1] = xl, xr
+	}
+	if silentIn && silentOut {
+		c.reset()
+		c.idle = true
+	} else {
+		c.idle = false
+	}
+}
+
 func (c *Chain) reset() {
-	c.cur = newStages(c.rate, c.curP)
-	c.next, c.haveNext, c.havePending = nil, false, false
-	c.fadePos = -1
+	c.eqR.reset()
+	c.stereo = false
+	c.eq.reset()
+	c.corr.reset()
+	c.guard.reset()
+	c.lim.reset()
+	c.idle = true
 }
 
 // Stats is the chain's instrumentation: the WORK done, as against Params,
 // which is what it was set to. A stage that is on and reports 0.00dB never
-// engaged, which is a different fault from one that is off — and the two are
-// indistinguishable from a listening seat.
+// engaged, which is a different fault from one that is off.
 type Stats struct {
-	GuardReductionDB   float64
-	LimiterReductionDB float64
-	// Clipped counts samples the final clip caught. While the limiter is
-	// enabled it must stay 0 — see Limiter.Clipped for why the counter alone
-	// is not the whole claim.
-	Clipped int
+	GuardReductionDb   float64
+	LimiterReductionDb float64
+	Clipped            uint64 // must stay 0 while limiting
+	ClippedBypassed    uint64
 }
 
-// TakeStats returns the worst reductions since the last call and clears them.
-// Audio goroutine only, like Process.
+// TakeStats returns and clears the maximum reductions since the last call.
+// ALSA goroutine only.
 func (c *Chain) TakeStats() Stats {
-	lim, guard := c.MaxReductionDB()
 	s := Stats{
-		GuardReductionDB:   guard,
-		LimiterReductionDB: lim,
-		Clipped:            c.cur.lim.Clipped,
+		GuardReductionDb:   c.guard.maxReductionDb,
+		LimiterReductionDb: c.lim.maxReductionDb,
+		Clipped:            c.lim.clipped,
+		ClippedBypassed:    c.lim.clippedBypassed,
 	}
-	c.cur.lim.MaxReductionDB = 0
-	c.cur.guard.ResetMaxReduction()
+	c.guard.maxReductionDb, c.lim.maxReductionDb = 0, 0
 	return s
-}
-
-// ProcessFloat runs one period of wide-precision interleaved stereo, where
-// each frame carries its own full-scale multiplier.
-//
-// It exists for the voice plane's response boost (#716): that path mixes at a
-// gain above unity and keeps the headroom in float until the master volume
-// brings it back, so the samples arriving here are NOT in the chain's ordinary
-// S16 domain. Normalising per frame and rescaling afterwards is what lets the
-// chain's state stay in one domain across the switch between a boosted period
-// and an ordinary one — a chain that saw two scales would hear a step at every
-// transition and its limiter would act on it.
-//
-// `fullScales` is indexed by FRAME, so it is half the length of `buf`. A frame
-// past its end, or one whose scale is not positive, is treated as unity: a
-// caller that supplies fewer gains than frames is asking for no boost on the
-// remainder, which is the safe reading.
-//
-// Mono, like Process: the wire is mono and the two channels carry the same
-// samples, so summing and writing both back is exact rather than a downmix.
-func (c *Chain) ProcessFloat(buf []float64, fullScales []float64) {
-	frames := len(buf) / 2
-	if frames == 0 {
-		return
-	}
-	if cap(c.wide) < frames {
-		c.wide = make([]float64, frames)
-	}
-	mono := c.wide[:frames]
-	scaleAt := func(i int) float64 {
-		if i < len(fullScales) && fullScales[i] > 0 {
-			return fullScales[i]
-		}
-		return 1
-	}
-	for i := 0; i < frames; i++ {
-		mono[i] = (buf[i*2] + buf[i*2+1]) / (2 * scaleAt(i))
-	}
-	out := c.Process(mono)
-	if len(out) != frames {
-		return
-	}
-	for i, v := range out {
-		v *= scaleAt(i)
-		buf[i*2], buf[i*2+1] = v, v
-	}
 }

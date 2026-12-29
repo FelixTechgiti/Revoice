@@ -100,6 +100,9 @@ class ListenView:
     state:   str
     streams: bool | None
     reason:  str = ""
+    # Each wake also sends the ~2 s before it (em_wake_clip), as the Echo
+    # reports it. Only ever true while listening privately.
+    clips:   bool = False
 
     @property
     def private(self) -> bool:
@@ -108,7 +111,7 @@ class ListenView:
 
 
 def resolve(configured: str, capabilities, reported: str | None,
-            reported_reason: str = "") -> ListenView:
+            reported_reason: str = "", reported_clips: bool = False) -> ListenView:
     """
     The state in force for one Echo.
 
@@ -117,6 +120,13 @@ def resolve(configured: str, capabilities, reported: str | None,
     not sent one on this connection.
     """
     caps = set(capabilities or ())
+    if caps and "mic" not in caps:
+        # Every firmware has announced "mic"; one that does not has no
+        # microphone it can read (a board whose capture is not supported
+        # yet). It neither streams nor listens in any mode, and saying it
+        # streams because the mode is "off" would be untrue.
+        return ListenView(STATE_DEGRADED, False,
+                          reported_reason or "no microphone it can read — speaker only")
     if configured == "off":
         return ListenView(STATE_CONTROLLER, True)
     if configured == "shadow":
@@ -129,7 +139,7 @@ def resolve(configured: str, capabilities, reported: str | None,
         return ListenView(STATE_LEGACY, True,
                           "update the firmware for private listening")
     if reported == "local":
-        return ListenView(STATE_LOCAL, False)
+        return ListenView(STATE_LOCAL, False, clips=reported_clips)
     if reported == "degraded":
         return ListenView(STATE_DEGRADED, False,
                           reported_reason or "cannot run its wake word — button only")
@@ -139,6 +149,23 @@ def resolve(configured: str, capabilities, reported: str | None,
         # module exists to prevent.
         return ListenView(STATE_UNKNOWN, True, "switching to private listening")
     return ListenView(STATE_UNKNOWN, None, "waiting for the Echo to report")
+
+
+def awaiting_report(view: ListenView) -> bool:
+    """Whether the controller must start NOTHING for this Echo yet.
+
+    An Echo set to listen privately, on firmware that can, is `unknown` until
+    it reports `local` or `degraded` after the config push. Until then it is
+    still in its boot state, which streams (the firmware's default before any
+    config). The controller's streaming path would send `mic_start` into that
+    window: on 41C8 (2026-11-15) the Echo reported `stream` for 0.9s after a
+    reboot, and only a 2.9s model load kept the `mic_start` from landing in it.
+    "Nothing ever falls back to streaming" (docs/listening.md) must not depend
+    on a model being slow to load, so an unknown Echo is waited on: no stream,
+    no scorer, no `mic_start`. An Echo that never reports stays unanswered,
+    which is the button-only outcome, never a stream.
+    """
+    return view.state == STATE_UNKNOWN
 
 
 def detector(view: ListenView, trigger_capable: bool) -> str | None:
@@ -183,8 +210,8 @@ def tail_discard(is_wakeword: bool, on_session: bool, frames: int) -> int:
     """Frames to drop from the start of a turn as the wake word's tail.
 
     A stream the controller scored still holds the end of the word. A session
-    does not: the Echo starts it after the frame that crossed, so dropping
-    more removed the first word of a command run on from the wake word.
+    is trimmed on the Echo (listen.WakeLead), so dropping more removed the
+    first word of a command run on from the wake word.
     """
     return frames if is_wakeword and not on_session else 0
 
@@ -228,6 +255,7 @@ class SessionRouter:
         self.active: int | None = None
         self._pending: dict[int, _Pending] = {}
         self._closed: list[int] = []
+        self._ended: list[int] = []   # those of _closed that really ended
         self.dropped = 0          # frames discarded: closed or expired
 
     def frame(self, session: int, pcm: bytes, now: float) -> list[bytes]:
@@ -252,8 +280,16 @@ class SessionRouter:
 
         Any previously active session is closed: the Echo has moved on, so
         its stragglers belong to nobody.
+
+        A session that has ended stays ended. The Echo can close one while its
+        wake is still being arbitrated, and it never reuses the number, so
+        making it active again only pointed the turn at audio that had stopped.
+        One whose early frames merely expired here may still be live on the
+        Echo, and does open.
         """
         self._expire(now)
+        if self.has_ended(session):
+            return []
         if self.active is not None and self.active != session:
             self._remember_closed(self.active)
         self.active = session
@@ -271,7 +307,13 @@ class SessionRouter:
         if p:
             self.dropped += len(p.frames)
         self._remember_closed(target)
+        self._ended = [*self._ended, target][-CLOSED_MEMORY:]
         return target
+
+    def has_ended(self, session: int) -> bool:
+        """True if `session` was closed, here or on the Echo; unlike
+        `is_closed`, not for one whose waiting frames only expired."""
+        return session in self._ended
 
     def is_closed(self, session: int) -> bool:
         """True if `session` has ended, here or on the Echo."""
@@ -325,10 +367,28 @@ class Frame(bytes):
     queues is unchanged.
     """
 
-    def __new__(cls, data: bytes, arrived: float, captured: float | None = None):
+    arrived: float
+    captured: float
+    speech: float | None    # the Echo's own score, or None
+
+    def __new__(cls, data: bytes, arrived: float, captured: float | None = None,
+                speech: float | None = None):
         f = super().__new__(cls, data)
         f.arrived = arrived
         f.captured = arrived if captured is None else captured
+        f.speech = speech
+        return f
+
+
+class Scored(bytes):
+    """Session audio with the Echo's own speech score, for em_speechgate. Audio
+    that came as Opus is not scored here: quiet whispers do not survive it."""
+
+    speech: float | None
+
+    def __new__(cls, data: bytes, speech: float | None):
+        f = super().__new__(cls, data)
+        f.speech = speech
         return f
 
 
@@ -346,7 +406,8 @@ class CaptureClock:
     it was captured.
 
     The minimum is over a sliding window, so it follows the Echo's sample
-    clock drifting against ours (~345ppm measured, ~10ms over the window).
+    clock drifting against ours. (The 345ppm once measured was repeated audio,
+    fixed in #1238; it is 0 on a healthy Echo.)
     Sequence numbers restart with each stream; a restart resets the clock.
     """
 
@@ -381,6 +442,59 @@ class CaptureClock:
             self._mins.popleft()
         captured = self._mins[0][1] + self._n * self.FRAME_S
         return max(arrived - MAX_ARB_SLACK_S, min(arrived, captured))
+
+
+# The wake scorer skips audio that has waited this long in mic_queue, keeping
+# only what arrived in the last SCORING_KEEP_S (#946). The queue holds 64
+# frames (5.12s) and drops the OLDEST when full, so once one hiccup filled it
+# a scorer running only just faster than real time never caught up, and every
+# wake was scored ~5s late until a turn drained the queue. Scoring it late
+# buys nothing: a turn drains the backlog before it listens, so the command
+# that followed a late wake was gone anyway, and a late claim loses
+# arbitration to an Echo that was not behind.
+SCORING_MAX_LAG_S = 1.0
+SCORING_KEEP_S = 0.5
+
+
+def skip_backlog(q, item, now: float):
+    """
+    Skip stale audio in the wake scorer's queue: `(next item, frames dropped)`.
+
+    `item` was just taken from `q`. If it is stamped audio that waited more
+    than SCORING_MAX_LAG_S, it and the queued frames that arrived before
+    `now - SCORING_KEEP_S` are dropped, and the first item that is fresh, or
+    is not stamped audio (a stream boundary the loop must still read), is
+    returned in its place; None if that emptied the queue. Otherwise `item`
+    comes back with 0 dropped.
+    """
+    if now - getattr(item, "arrived", now) <= SCORING_MAX_LAG_S:
+        return item, 0
+    dropped = 1
+    while not q.empty():
+        item = q.get_nowait()
+        if now - getattr(item, "arrived", now) <= SCORING_KEEP_S:
+            return item, dropped
+        dropped += 1
+    return None, dropped
+
+
+class BacklogLog:
+    """What the scorer skipped, reported at most once per `every_s`: a scorer
+    that cannot keep up skips about once a second."""
+
+    def __init__(self, every_s: float = 30.0) -> None:
+        self.every_s = every_s
+        self._frames = 0
+        self._at = -1e9
+
+    def add(self, frames: int, now: float) -> str | None:
+        self._frames += frames
+        if now - self._at < self.every_s:
+            return None
+        msg = (f"wake scoring fell behind — skipped {self._frames} stale "
+               f"frames ({self._frames * CaptureClock.FRAME_S:.1f}s of audio)")
+        self._at, self._frames = now, 0
+        return msg
 
 
 def arrival(payload, default: float) -> float:
@@ -495,5 +609,7 @@ def parse_wake(msg: dict, arrived: float) -> dict | None:
         "level":     _num("level"),
         "peak":      _num("peak"),
         "barge":     bool(msg.get("barge")),
+        # Which wake word fired (#112, wake_word_2); "" from older firmware.
+        "model":     str(msg.get("model") or ""),
         "arrived":   arrived,
     }

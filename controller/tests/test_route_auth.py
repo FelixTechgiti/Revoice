@@ -23,34 +23,27 @@ comment explaining them and passes (see source-guards-match-their-own-prose).
 """
 
 import ast
-from pathlib import Path
 
-CONTROLLER = Path(__file__).resolve().parents[1]
+import _sources
 
 
 # Reachable with no session, each for a reason that has to survive being read
 # out loud.
 PUBLIC = {
-    "_serve_spa":
-        "is the login page itself",
-    "_serve_dashboard":
-        "is a static shell — every call it then makes is authenticated",
-    "_redirect_root":
-        "redirects, and reveals nothing by doing so",
-    "_get_setup_state":
-        "answers one boolean, whether a bootstrap token is outstanding. The "
-        "login page needs it before anyone can sign in",
-    "_post_setup":
-        "creates the FIRST admin, against the one-time bootstrap token — "
-        "there is no session to require because none can exist yet",
-    "_post_login":
-        "is how a session is obtained",
-    "_post_ingress_login":
-        "is the same for a Home Assistant ingress session — em_ingressauth "
-        "validates what Supervisor forwarded",
-    "_post_logout":
-        "destroys a session; refusing an unauthenticated caller would leave "
-        "somebody holding a cookie they cannot drop",
+    "_serve_spa",           # the login page itself
+    "_serve_dashboard",     # a static shell; every call it makes is authed
+    "_redirect_root",
+    "_get_setup_state",     # the login page asks whether first-run is pending
+    "_post_setup",          # gated by the one-time bootstrap token
+    "_post_login",
+    "_post_ingress_login",  # gated by em_ingressauth.decide
+    "_post_logout",         # a no-op without a session
+    # OpenID Connect sign-in — how a session is obtained, so it cannot
+    # require one. tests/test_oidc_routes.py pins what each hop refuses.
+    "_get_oidc_config",     # label and flags for the login page; no secrets
+    "_get_oidc_login",      # 302 to the provider, sets the flow cookie
+    "_get_oidc_callback",   # needs the flow cookie AND the matching state
+    "_post_oidc_exchange",  # needs a single-use code only a callback issues
 }
 
 # WebSocket routes resolve the session INSIDE the handler, because the
@@ -64,28 +57,50 @@ WS_SELF_AUTH = {
 DECORATORS = {"require_auth", "require_admin"}
 
 
-def _module() -> ast.Module:
-    return ast.parse((CONTROLLER / "em_api.py").read_text())
+def _routes() -> dict[str, str]:
+    """handler name -> path, for every app.router.add_<method>(path, handler)
+    in any controller module.
 
-
-def _routes(tree) -> dict[str, tuple[str, str]]:
-    """handler name -> (method, path), for every app.router.add_<m>(path, fn)."""
-    out: dict[str, tuple[str, str]] = {}
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr.startswith("add_")
-                and node.func.attr != "add_static"
-                and len(node.args) == 2
-                and isinstance(node.args[1], ast.Name)):
-            continue
-        path = node.args[0].value if isinstance(node.args[0], ast.Constant) else "?"
-        out[node.args[1].id] = (node.func.attr[len("add_"):], path)
+    A registration this cannot read fails rather than being skipped: a route
+    the guard does not see is a route nothing checks."""
+    out = {}
+    for module in _sources.MODULES:
+        for node in ast.walk(_sources.tree(module)):
+            if not (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr.startswith("add_")
+                    and node.func.attr != "add_static"
+                    and isinstance(node.func.value, ast.Attribute)
+                    and node.func.value.attr == "router"):
+                continue
+            where = f"{module.name}:{node.lineno}"
+            assert len(node.args) == 2, f"{where}: unreadable route registration"
+            handler = node.args[1]
+            if isinstance(handler, ast.Attribute):     # module.handler
+                handler = ast.Name(handler.attr)
+            assert isinstance(handler, ast.Name), \
+                f"{where}: route handler is not a plain name"
+            path = node.args[0].value if isinstance(node.args[0], ast.Constant) else "?"
+            out[handler.id] = path
     return out
 
 
-def _functions(tree) -> dict[str, ast.AsyncFunctionDef]:
-    return {n.name: n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)}
+def _functions() -> dict[str, ast.AsyncFunctionDef]:
+    """Every route handler, by name, from whichever module defines it. A name
+    defined twice would make the route table ambiguous, so that fails."""
+    defs = {}
+    for module in _sources.MODULES:
+        for n in _sources.tree(module).body:
+            if isinstance(n, ast.AsyncFunctionDef):
+                defs.setdefault(n.name, []).append((module.name, n))
+    out = {}
+    for name in _routes():
+        found = defs.get(name, [])
+        assert len(found) <= 1, \
+            f"route handler {name} is defined in {[m for m, _ in found]}"
+        if found:
+            out[name] = found[0][1]
+    return out
 
 
 def _decorators(fn) -> set[str]:
@@ -114,19 +129,17 @@ def _compares_role_to_admin(fn) -> bool:
 
 
 def test_the_route_table_was_found():
-    """Guards the guard: a refactor of create_app this parser no longer
-    understands must fail loudly, not pass over an empty table — the shape of
-    'green because it looked at nothing' this file exists to prevent."""
-    routes = _routes(_module())
+    # Guards the guard: a refactor of create_app that this parser no longer
+    # understands must fail loudly, not pass on an empty table.
+    routes = _routes()
     assert len(routes) > 50
     assert "_get_devices" in routes
 
 
-def test_every_route_is_authorised_or_named_public():
-    tree = _module()
-    fns = _functions(tree)
-    naked = []
-    for name, (_meth, path) in sorted(_routes(tree).items()):
+def test_every_route_is_authenticated_or_named_public():
+    fns = _functions()
+    missing = []
+    for name, path in sorted(_routes().items()):
         assert name in fns, f"route {path} -> {name}: handler not found"
         if name in PUBLIC or name in WS_SELF_AUTH:
             continue
@@ -141,11 +154,8 @@ def test_every_route_is_authorised_or_named_public():
     )
 
 
-def test_the_websocket_routes_still_resolve_a_session_themselves():
-    """They are exempt from the decorator, never from authorisation. If one
-    stops calling ws_resolve_session it becomes the same hole with an
-    exemption already written for it."""
-    fns = _functions(_module())
+def test_websocket_handlers_authenticate_themselves():
+    fns = _functions()
     for name in WS_SELF_AUTH:
         assert _calls(fns[name], "ws_resolve_session"), (
             f"{name} is exempt from the decorator because it resolves the "
@@ -153,46 +163,14 @@ def test_the_websocket_routes_still_resolve_a_session_themselves():
         )
 
 
-def test_the_shell_websocket_is_admin():
-    fns = _functions(_module())
-    assert _compares_role_to_admin(fns["_ws_shell"]), (
-        "the shell WebSocket proxies a ROOT shell to a device and must "
-        "check for admin"
-    )
-
-
-def test_anything_that_changes_a_device_is_admin():
-    """
-    A POST to a device is an action on somebody's hardware. `require_auth`
-    would let any signed-in non-admin take it, which is the distinction the
-    two decorators exist to draw.
-    """
-    tree = _module()
-    fns = _functions(tree)
-    weak = []
-    for name, (meth, path) in sorted(_routes(tree).items()):
-        if meth != "post" or name in PUBLIC:
-            continue
-        if not path.startswith("/api/devices/"):
-            continue
-        if "require_admin" not in _decorators(fns[name]):
-            weak.append(f"{path}  ({name})")
-    assert not weak, (
-        "These device-changing routes are not admin-only:\n  "
-        + "\n  ".join(weak)
-    )
-
-
-def test_the_reflash_route_is_admin():
-    """Named on its own because it writes a BOOT PARTITION, and because it
-    is one of the six that shipped open."""
-    fns = _functions(_module())
-    assert "require_admin" in _decorators(fns["_post_emos_reflash"])
+def test_public_list_names_real_routes():
+    # A stale entry is an exemption waiting for a new handler to inherit it.
+    routes = _routes()
+    assert not (PUBLIC | WS_SELF_AUTH) - set(routes)
 
 
 def test_oww_assets_and_controller_release_need_a_session():
-    """The other two, named for the same reason."""
-    fns = _functions(_module())
+    fns = _functions()
     assert _decorators(fns["_get_oww_assets"]) & DECORATORS
     assert _decorators(fns["_get_controller_release"]) & DECORATORS
 

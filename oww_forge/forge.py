@@ -18,9 +18,10 @@ Typical flow:
 """
 
 import argparse
+import hashlib
+import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import urllib.request
@@ -32,6 +33,10 @@ WAKEWORDS = DATA / "wakewords"
 MODELS = DATA / "models"
 FORGE_DIR = Path(__file__).parent
 TRAIN_PY = "/opt/openwakeword/openwakeword/train.py"
+# TensorFlow's own venv (Dockerfile): tflite_export.py runs there, never here.
+TFLITE_PYTHON = os.environ.get("FORGE_TFLITE_PYTHON", "/opt/tflite/bin/python")
+# What a model carries beside its .onnx; renamed and deleted with it.
+MODEL_SIDECARS = (".tflite", ".json")
 
 PIPER_CKPT = ASSETS / "piper" / "en_US-libritts_r-medium.pt"
 PIPER_CKPT_URL = (
@@ -103,6 +108,7 @@ def rename_wakeword(old: str, new: str) -> None:
     """Move every file that carries the name, and the two config lines that
     record it. Callers make sure no job is using the word."""
     new = check_name(new)
+    model_path(old, ".onnx")  # refuse a "../" old name before anything moves
     src, dest = WAKEWORDS / old, WAKEWORDS / new
     if not (src / "config.yml").exists():
         raise FileNotFoundError(f"no such wake word: {old}")
@@ -129,6 +135,69 @@ def rename_wakeword(old: str, new: str) -> None:
     src.rename(dest)
     if (MODELS / f"{old}.onnx").exists():
         (MODELS / f"{old}.onnx").rename(MODELS / f"{new}.onnx")
+    rename_tflite(old, new)
+
+
+def model_path(name: str, ext: str) -> Path:
+    """MODELS/<name><ext>, refused unless that is directly inside MODELS.
+    A web route's {name} can carry "../": aiohttp decodes %2F after routing
+    (aiohttp 3.14: /api/models/..%2F..%2Fx.tflite gives name "../../x")."""
+    base = os.path.normpath(os.path.abspath(MODELS))
+    path = os.path.normpath(os.path.join(base, f"{name}{ext}"))
+    if not path.startswith(base + os.sep) or os.path.dirname(path) != base:
+        raise ValueError(f"not a model name: {name!r}")
+    return Path(path)
+
+
+def rename_tflite(old: str, new: str) -> None:
+    """The .tflite moves with its model; the .json names that file inside, so
+    it is rewritten rather than renamed (Linux Voice Assistant resolves
+    `model` beside the .json)."""
+    tfl, desc = model_path(old, ".tflite"), model_path(old, ".json")
+    if tfl.exists():
+        tfl.rename(model_path(new, ".tflite"))
+    if desc.exists():
+        try:
+            d = json.loads(desc.read_text())
+            d["model"] = f"{new}.tflite"
+            model_path(new, ".json").write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+        finally:
+            desc.unlink()
+
+
+def export_tflite(name: str, config: dict) -> bool:
+    """Write <name>.tflite + <name>.json beside the model (#1298). Best effort:
+    the ONNX model is what EchoMuse uses, so a failure here is reported and
+    the build still succeeds. Returns whether the files were written."""
+    from model_metadata import training_metadata
+
+    model = MODELS / f"{name}.onnx"
+    if not model.exists():
+        log(f"no model to convert: {model} (run forge.py build first)")
+        return False
+    try:
+        meta = training_metadata(config)
+    except ValueError as e:
+        log(f"WARNING: TFLite export skipped: {e}")
+        return False
+    # A pair from an earlier model must never sit beside a newer one.
+    for ext in MODEL_SIDECARS:
+        model_path(name, ext).unlink(missing_ok=True)
+    if not Path(TFLITE_PYTHON).exists():
+        log("TFLite export is not in this install (no TensorFlow venv); the ONNX model is unaffected")
+        return False
+    cmd = [TFLITE_PYTHON, "-I", str(FORGE_DIR / "tflite_export.py"), str(model),
+           "--wake-word", meta["wake_word"], "--language", meta["language"]]
+    if config.get("recommended_threshold") is not None:
+        cmd += ["--cutoff", str(config["recommended_threshold"])]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
+        log(f"WARNING: TFLite export failed; the ONNX model is unaffected\n{tail}")
+        return False
+    ready = [line for line in r.stdout.splitlines() if line.startswith("tflite ready")]
+    log(ready[-1] if ready else f"tflite ready: {MODELS / name}.tflite")
+    return True
 
 
 def download(url: str, dest: Path) -> None:
@@ -163,6 +232,25 @@ def write_wav_16k(dest: Path, audio, sr: int) -> None:
 
 def dir_has_files(path: Path, pattern: str = "*") -> bool:
     return path.is_dir() and next(path.glob(pattern), None) is not None
+
+
+def real_recordings(work: Path) -> list:
+    """The clips someone uploaded, from both positive sets: the training set
+    first, then the held-out tenth the uploader puts there, each in name order.
+
+    The `real_` prefix is the only thing separating an upload from the
+    synthetic sets sharing those two directories: piper writes piper_gb_*,
+    google_tts writes google_*, openWakeWord's --generate_clips writes bare
+    numbers, and only the uploader writes real_<epoch>_<i>.wav. No manifest —
+    the directory listing is the record, and a hand-dropped wav shows up here
+    the same as one that came through the browser.
+    """
+    found = []
+    for sub in ("positive_train", "positive_test"):
+        d = work / sub
+        if d.is_dir():
+            found += sorted(d.glob("real_*.wav"))
+    return found
 
 
 # ---------------------------------------------------------------- assets
@@ -350,6 +438,77 @@ STEP_FLAGS = {"generate": "--generate_clips", "augment": "--augment_clips", "tra
 # What augment writes to <output_dir>/<name>/, in the order train.py computes them.
 FEATURE_FILES = ("positive_features_train.npy", "negative_features_train.npy",
                  "positive_features_test.npy", "negative_features_test.npy")
+# Written beside them: what they were built from. See features_stale.
+FEATURES_STAMP = "features_stamp.json"
+CLIP_DIRS = ("positive_train", "positive_test", "negative_train", "negative_test")
+# The config that changes what augment computes. Not the batch size, which
+# people lower to fit their GPU: hours of recomputing for the same clips.
+AUGMENT_KEYS = ("augmentation_rounds", "rir_paths", "background_paths",
+                "background_paths_duplication_rate")
+
+
+def features_inputs(work: Path, config: dict) -> str:
+    """A fingerprint of every clip (name, size, date) and the augment settings."""
+    h = hashlib.sha256(json.dumps([config.get(k) for k in AUGMENT_KEYS]).encode())
+    for sub in CLIP_DIRS:
+        for clip in sorted((work / sub).glob("*.wav")):
+            st = clip.stat()
+            h.update(f"{sub}/{clip.name}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()
+
+
+def features_stale(work: Path, config: dict) -> str:
+    """Why the features on disk must be recomputed, or "" if they are current
+    or there are none yet.
+
+    train.py skips augment whenever the first feature file exists, so Retrain
+    trained again on the old features, without the recordings and clips added
+    since (#1286).
+    """
+    have = [work / f for f in FEATURE_FILES if (work / f).exists()]
+    if not have:
+        return ""
+    if len(have) < len(FEATURE_FILES):
+        return f"found {len(have)}/{len(FEATURE_FILES)} feature files from an interrupted augment"
+    try:
+        stamp = json.loads((work / FEATURES_STAMP).read_text())
+        built_from = stamp["inputs"]
+    except FileNotFoundError:
+        # Built by a forge that wrote no stamp. The folders' dates count too:
+        # they catch a removed clip, and one copied in with its old date.
+        oldest = min(f.stat().st_mtime_ns for f in have)
+        dirs = [work / sub for sub in CLIP_DIRS if (work / sub).is_dir()]
+        if any(p.stat().st_mtime_ns > oldest for d in dirs for p in (d, *d.glob("*.wav"))):
+            return "clips changed after the features were built"
+        return ""
+    except (ValueError, KeyError, TypeError):
+        return "the record of what the features were built from is damaged"
+    if built_from is None:
+        return "the last augment did not finish"
+    if built_from != features_inputs(work, config):
+        return "the clips or augment settings changed"
+    return ""
+
+
+def write_features_stamp(work: Path, inputs) -> None:
+    """Record what the features were built from; None while they are being built."""
+    tmp = work / (FEATURES_STAMP + ".tmp")
+    tmp.write_text(json.dumps({"inputs": inputs}))
+    tmp.replace(work / FEATURES_STAMP)
+
+
+def wakeend_metadata(work: Path) -> dict[str, str]:
+    """The wake-end templates entry for the published model, or nothing: a model
+    without them still works, and the Echo keeps its fixed lead."""
+    import base64
+    import wakeend_templates
+    try:
+        t = wakeend_templates.build(wakeend_templates.generated_clips(work))
+    except Exception as e:  # never cost a finished training run
+        log(f"WARNING: no wake-end templates in the model: {e}")
+        return {}
+    log(f"wake-end templates: {t[8] | t[9] << 8} takes, {len(t) / 1e3:.0f} kB")
+    return {wakeend_templates.KEY: base64.b64encode(t).decode()}
 
 
 def cmd_build(args) -> None:
@@ -368,33 +527,49 @@ def cmd_build(args) -> None:
 
     import torch
 
-    if torch.cuda.is_available():
-        log(f"torch {torch.__version__} — CUDA: {torch.cuda.get_device_name(0)}")
+    if torch.cuda.is_available():  # ROCm torch answers here too
+        stack = f"ROCm {torch.version.hip}" if torch.version.hip else "CUDA"
+        log(f"torch {torch.__version__} — {stack}: {torch.cuda.get_device_name(0)}")
+    elif hasattr(torch, "xpu") and torch.xpu.is_available():
+        log(f"torch {torch.__version__} — XPU: {torch.xpu.get_device_name(0)}")
     else:
-        log(f"torch {torch.__version__} — no CUDA device visible, falling back to CPU "
+        log(f"torch {torch.__version__} — no GPU visible, falling back to CPU "
             "(generation and training will be slow)")
 
     steps = BUILD_STEPS[BUILD_STEPS.index(args.from_step):]
     if args.only_step:
         steps = [args.only_step]
 
-    # Heal an interrupted augment: train.py's "features already exist" check
-    # only looks at the first of the four .npy files, so a run killed midway
-    # (container restart) would skip augment and then crash in training on
-    # the missing ones. Partial set → recompute all four.
-    if "augment" in steps:
-        feat_dir = WAKEWORDS / name / name
-        have = [f for f in FEATURE_FILES if (feat_dir / f).exists()]
-        if have and len(have) < len(FEATURE_FILES):
-            log(f"found {len(have)}/4 feature files from an interrupted augment — recomputing all")
-            args.overwrite = True
+    work = WAKEWORDS / name / name
+    if "augment" not in steps and "train" in steps:
+        stale = features_stale(work, config)
+        if stale:
+            log(f"WARNING: training on old features ({stale}); "
+                "build with --from-step augment to use what changed")
 
     for step in steps:
         log(f"=== step: {step} ===")
         cmd = [sys.executable, TRAIN_PY, "--training_config", str(cfg_path), STEP_FLAGS[step]]
-        if args.overwrite and step == "augment":
-            cmd.append("--overwrite")
+        if step != "augment":
+            subprocess.run(cmd, check=True)
+            continue
+        # Checked here, after generate has added any clips it was going to.
+        stale = "--overwrite" if args.overwrite else features_stale(work, config)
+        if stale:
+            log(f"{stale}: recomputing the features")
+            for f in FEATURE_FILES:
+                (work / f).unlink(missing_ok=True)
+        if all((work / f).exists() for f in FEATURE_FILES):
+            subprocess.run(cmd, check=True)  # current; train.py skips it
+            continue
+        # Fingerprinted before augment lists the clips, so a recording added
+        # while it runs is picked up by the next build. The stamp says
+        # "unfinished" until it ends: each file exists as soon as it is opened.
+        inputs = features_inputs(work, config)
+        work.mkdir(parents=True, exist_ok=True)
+        write_features_stamp(work, None)
         subprocess.run(cmd, check=True)
+        write_features_stamp(work, inputs)
 
     if "train" in steps:
         src = WAKEWORDS / name / f"{name}.onnx"
@@ -404,9 +579,10 @@ def cmd_build(args) -> None:
         dest = MODELS / f"{name}.onnx"
         if cfg_path.read_text() != config_text:
             sys.exit("training config changed during the build; refusing to publish mismatched metadata")
-        publish_model(src, dest, config)
+        publish_model(src, dest, config, wakeend_metadata(work))
         log(f"model ready: {dest} ({dest.stat().st_size / 1e3:.0f} kB)")
-        log("install into Revoice: see oww_forge/README.md §Installing")
+        export_tflite(name, config)
+        log("install into EchoMuse: see oww_forge/README.md §Installing")
 
 
 # ---------------------------------------------------------------- google-tts
@@ -512,6 +688,16 @@ def cmd_test(args) -> None:
         print(f"{wav}: peak score {peak:.3f}")
 
 
+def cmd_tflite(args) -> None:
+    import yaml
+
+    cfg_path = WAKEWORDS / args.name / "config.yml"
+    if not cfg_path.exists():
+        sys.exit(f"no such wake word: {cfg_path} missing")
+    if not export_tflite(args.name, yaml.safe_load(cfg_path.read_text())):
+        sys.exit(1)
+
+
 # ---------------------------------------------------------------- ui
 
 def cmd_ui(args) -> None:
@@ -593,6 +779,10 @@ def main() -> None:
     p.add_argument("name")
     p.add_argument("--wav", nargs="+", required=True, help="wav file(s) or directorie(s)")
     p.set_defaults(func=cmd_test)
+
+    p = sub.add_parser("tflite", help="write a .tflite + .json copy of a built model (openWakeWord TFLite users)")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_tflite)
 
     args = ap.parse_args()
     args.func(args)

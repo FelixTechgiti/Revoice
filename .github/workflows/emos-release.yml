@@ -24,15 +24,19 @@ name: emOS Release (init binary)
 # aarch64 for FireOS 5 and `init32` is armv7a for FireOS 6. See the compile
 # steps. Nothing else published here is per-architecture.
 #
-# Alongside them: emOS's own `wpa_supplicant`, `wpa_cli`, `em-wifi` and
-# `busybox`. Ours, not Amazon's — hostap is BSD, libnl-tiny LGPL, busybox
-# GPLv2, em-wifi is our source — so they are as distributable as the init. A
+# Alongside them: emOS's own `wpa_supplicant`, `wpa_cli`, `em-wifi`, `busybox`
+# and `e2fsck`. Ours, not Amazon's — hostap is BSD, libnl-tiny LGPL, busybox
+# and e2fsprogs GPLv2, em-wifi is our source — so they are as distributable as
+# the init. The Dot 3's FireOS 6 has no ext4 checker, so e2fsck is not
+# optional there. A
 # FireOS 6 image NEEDS them: Amazon's supplicant aborts under emOS before
 # main() (it opens /dev/binder), and a FireOS 6 /system ships toybox and no
 # busybox at all, so there is no udhcpc to get an address with.
 #
-# busybox is GPLv2, the only licence here that obliges us to distribute SOURCE,
-# and that obligation is met by ASSETS rather than by wording in the notes.
+# busybox and e2fsprogs are GPLv2, the only licence here that obliges us to
+# distribute SOURCE, and that obligation is met by ASSETS rather than by
+# wording in the notes. e2fsck's is `e2fsprogs-<ver>.tar.gz` + `e2fsprogs-NOTICE`
+# beside the binary, built unpatched by emos/tools/build-e2fsck.sh; busybox's:
 # Every release publishes `busybox-<ver>.tar.bz2` (the unmodified upstream
 # tarball this binary was built from, verified against its pin) and
 # `busybox-LICENSE`, beside the binary. A link to busybox.net would not do:
@@ -58,15 +62,7 @@ on:
     tags:
       - 'emos-v*'
 
-env:
-  # Pinned by DIGEST for the same reason device/compiler/Dockerfile pins its
-  # base: `:3.21` is a tag somebody else can move, and a toolchain that changes
-  # with no PR first shows up as a binary that does not run on the hardware.
-  # This is alpine:3.21's manifest list; --platform picks the armv7 image out
-  # of it. Alpine because it is a distribution's own gcc and musl rather than
-  # one maintainer's convenience image.
-  ALPINE_ARMV7_DIGEST: >-
-    sha256:48b0309ca019d89d40f670aa1bc06e426dc0931948452e8491e3d65087abc07d
+# The Alpine digest the armv7 tools build on lives in emos-armv7-tools.yml.
 
 # Read-only unless a job asks for more. The repository's default token is
 # already read-only; this keeps it so if that setting ever changes.
@@ -74,14 +70,40 @@ permissions:
   contents: read
 
 jobs:
+  # busybox, tinysshd and e2fsck: built side by side under qemu, or restored
+  # from main's cache when their inputs have not moved (that file says how).
+  armv7-tools:
+    uses: ./.github/workflows/emos-armv7-tools.yml
+    permissions:
+      contents: read
+
   build:
-    runs-on: ubuntu-latest
+    needs: armv7-tools
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write       # provenance attestation (Sigstore OIDC)
       attestations: write
 
     steps:
+      # The tag reaches a shell below, and git allows $ ( ) ; in a tag name.
+      # Every emOS tag ever cut matches this; anything else is refused before
+      # it can be interpolated anywhere. Same rule as release.yml.
+      - name: Refuse a malformed tag
+        run: |
+          echo "$GITHUB_REF_NAME" | grep -Eq '^emos-v[0-9]+\.[0-9]+(\.[0-9]+)?(-ea\.[0-9]+)?$' || {
+            echo "::error::$GITHUB_REF_NAME is not emos-vX.Y or emos-vX.Y-ea.N"; exit 1; }
+      # Early Access emOS is emos-vX.Y-ea.N, published as a prerelease, which
+      # GA controllers skip (em_emos_update.choose_release); EA and dev
+      # controllers offer it to the wizard and as an update.
+      - name: Channel
+        id: channel
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-ea.*) echo "prerelease=true"  >> "$GITHUB_OUTPUT" ;;
+            *)      echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -187,20 +209,23 @@ jobs:
       # defconfig builds with none of that. Measured 2026-09-14.
       #
       # qemu + an armv7 Alpine image makes it a NATIVE build, so there is no
-      # cross-compilation surface to get wrong. It costs ~8 minutes.
-      - name: Set up qemu (for the armv7 busybox build)
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      # cross-compilation surface to get wrong. emos-armv7-tools.yml builds it
+      # (and tinysshd and e2fsck) in parallel jobs, or restores an identical
+      # earlier build; the checks below run on whichever arrived.
+      - name: Fetch the armv7 tools
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          platforms: arm
+          pattern: emos-armv7-*
+          path: /tmp/armv7
+          merge-multiple: true
 
-      - name: Build busybox (armv7, static)
+      - name: Unpack the armv7 tools
         run: |
-          mkdir -p emos/build/bb
-          docker run --rm --platform linux/arm/v7 \
-            -v "${{ github.workspace }}/emos":/emos \
-            -v "${{ github.workspace }}/emos/build/bb":/out -w /tmp \
-            alpine@${{ env.ALPINE_ARMV7_DIGEST }} \
-            sh /emos/tools/build-busybox.sh /out
+          mkdir -p emos/build
+          for d in bb ts e2; do
+            tar -C emos/build -xf "/tmp/armv7/emos-armv7-$d.tar"
+          done
+          ls -l emos/build/bb emos/build/ts emos/build/e2
 
       - name: Verify busybox is static 32-bit ARM
         # Same check as the wpa tools, for the same reason: emOS execs this with
@@ -212,6 +237,18 @@ jobs:
             echo "::error::busybox is not a 32-bit ARM executable"; exit 1; }
           file emos/build/bb/busybox | grep -q "statically linked" || {
             echo "::error::busybox is not statically linked"; exit 1; }
+
+      # tinysshd, the SSH server init runs when the owner turns SSH on for an
+      # Echo. Same container and reasons as busybox; public domain, so there is
+      # no source obligation. Its build script refuses a dynamic or non-ARM
+      # binary and proves the makekey dispatch under qemu.
+      - name: Verify tinysshd is static 32-bit ARM
+        run: |
+          file emos/build/ts/tinysshd
+          file emos/build/ts/tinysshd | grep -q "32-bit LSB executable, ARM" || {
+            echo "::error::tinysshd is not a 32-bit ARM executable"; exit 1; }
+          file emos/build/ts/tinysshd | grep -q "statically linked" || {
+            echo "::error::tinysshd is not statically linked"; exit 1; }
 
       - name: Verify the GPL-2.0 obligation is actually satisfiable
         # This is a RELEASE gate, not a build detail. If the binary ships and
@@ -241,6 +278,30 @@ jobs:
           # it patches sources with inline python that no grep would catch.
           echo "GPL-2.0: source + licence present, source matches the pin"
 
+      # e2fsck checks /data before init mounts it read-write. Amazon's lives in
+      # /system/bin on biscuit and radar, but the Dot 3's FireOS 6 has NO ext4
+      # checker at all (41C8, 2026-11-15), so emOS carries its own. Same
+      # toolchain and reasons as busybox above.
+      - name: Verify e2fsck is static 32-bit ARM, with its GPL-2.0 source
+        run: |
+          file emos/build/e2/e2fsck
+          file emos/build/e2/e2fsck | grep -q "32-bit LSB executable, ARM" || {
+            echo "::error::e2fsck is not a 32-bit ARM executable"; exit 1; }
+          file emos/build/e2/e2fsck | grep -q "statically linked" || {
+            echo "::error::e2fsck is not statically linked"; exit 1; }
+          E2_VER=$(sed -n 's/^E2_VER=//p' emos/tools/build-e2fsck.sh)
+          E2_SHA512=$(sed -n 's/^E2_SHA512=//p' emos/tools/build-e2fsck.sh)
+          src=emos/build/e2/e2fsprogs-$E2_VER.tar.gz
+          for f in "$src" emos/build/e2/e2fsprogs-NOTICE; do
+            [ -s "$f" ] || {
+              echo "::error::$f is missing — e2fsck cannot be published"
+              echo "::error::without its corresponding source"
+              exit 1; }
+          done
+          echo "$E2_SHA512  $src" | sha512sum -c - || {
+            echo "::error::the published e2fsprogs source does not match the pin"
+            exit 1; }
+
       # ONE bundle, with a manifest of sha256s. Five assets fetched in sequence
       # could each fail on their own and hand a build a mismatched set; the
       # manifest is also the first digest in this path the RELEASE computed.
@@ -255,7 +316,9 @@ jobs:
             emos/build/emos-payload.zip \
             emos/build/init emos/build/init32 \
             emos/build/wpa/wpa_supplicant emos/build/wpa/wpa_cli \
-            emos/build/wpa/em-wifi emos/build/bb/busybox
+            emos/build/wpa/em-wifi emos/build/bb/busybox \
+            emos/build/e2/e2fsck \
+            emos/build/ts/tinysshd
 
       # The off-target checks, against the exact source being published: each
       # drives a parser or an invariant whose failure is silent on hardware,
@@ -305,11 +368,13 @@ jobs:
             emos/build/init
             emos/build/emos-payload.zip
             emos/build/bb/busybox-*.tar.bz2
+            emos/build/e2/e2fsprogs-*.tar.gz
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: emOS ${{ github.ref_name }}
+          prerelease: ${{ steps.channel.outputs.prerelease }}
           # The bundle, plus the loose `init` — and that one is NOT redundant.
           # `_fetch_latest_emos_release` selects a release by matching that exact
           # asset name, so a controller already in the field looks for it;
@@ -321,6 +386,8 @@ jobs:
             emos/build/emos-payload.zip
             emos/build/bb/busybox-*.tar.bz2
             emos/build/bb/busybox-LICENSE
+            emos/build/e2/e2fsprogs-*.tar.gz
+            emos/build/e2/e2fsprogs-NOTICE
           body_path: /tmp/emos-notes.md
           # No generated list. GitHub's is every PR merged anywhere in the repo
           # between two emos-v* tags — controller, docs, firmware — with "New

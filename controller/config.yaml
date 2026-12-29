@@ -58,6 +58,18 @@ map:
 
 options:
   server_host: "0.0.0.0"
+  # The plain device-link port, and the one this service advertises over
+  # mDNS. Changing it moves the port every Echo dials; the advertisement
+  # carries the new number, so devices re-learn it on their next reconnect.
+  # Nothing else on the host may already hold it.
+  server_port: 8767
+  # The wss listener, advertised as the mDNS `tls_port` record. Change it
+  # only for a clash with another service on this host; nothing else on the
+  # host may hold it. 1 is the floor and the option exists so the number can
+  # move: an off listener is not a way back, because since firmware v2.17.0 a
+  # device holding a CA refuses to dial plain and an off listener issues
+  # nothing to replace the credentials it holds.
+  server_tls_port: 8770
   server_ip: ""
   mdns_name: "revoice"
   esphome_project_version: "2.0.0"
@@ -65,13 +77,7 @@ options:
   # channel so the two add-ons hand out disjoint ranges — see em_db's
   # ESPHOME_PORT_BASE and sync_channels.py, which rewrites this line.
   esphome_port_base: 16001
-  oww_model: "hey_jarvis"
-  # Keep in step with em_db.DEFAULT_DEVICE_CONFIG["owwThreshold"] — a fresh
-  # add-on install is precisely the case that default exists for, and
-  # test_addon_default_threshold_matches_the_controller pins the pair.
-  oww_threshold: 0.5
   require_device_tls: false
-  device_approval: "strict"
   debug: false
   # Per-logger level overrides, as comma-separated name=LEVEL pairs:
   # "echomuse.esphome=DEBUG,aiohttp.access=INFO". Applied on top of the
@@ -94,14 +100,13 @@ options:
   tts_wait_timeout: 30
 schema:
   server_host: "str"
+  server_port: "int(1,65535)"
+  server_tls_port: "int(1,65535)"
   server_ip: "str"
   mdns_name: "match(^[a-z0-9][a-z0-9-]{0,62}$)"
   esphome_project_version: "str"
   esphome_port_base: "int(1024,60000)"
-  oww_model: "str"
-  oww_threshold: "float(0,1)"
   require_device_tls: "bool"
-  device_approval: "list(strict|auto)"
   debug: "bool"
   log_levels: "str"
   extra_ca_cert: "str?"

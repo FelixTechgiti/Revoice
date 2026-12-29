@@ -11,6 +11,11 @@ import (
 // blocked on a full buffer unblocks with an error instead of hanging forever.
 var errSpeakerDead = errors.New("speaker: ALSA loop has died")
 
+// eosLostAfter is how long an active stream may go without a period before
+// playedWithin treats its EOS as lost with the link. The same 2s the
+// Voice/MusicArriving callers give arriving().
+const eosLostAfter = 2 * time.Second
+
 // StreamStats is the per-stream delivery report, emitted once at EOS.
 //
 // Periods/Underruns answer "did it break". The rest answer "how close did it
@@ -103,9 +108,12 @@ type audioStream struct {
 	// out, which isActive cannot say once a stream has fully arrived.
 	lastTakeNs atomic.Int64
 
+	// playing is mid-stream from the consumer's point of view. Only the ALSA
+	// goroutine writes it. Atomic because flush reads it.
+	playing atomic.Bool
+
 	// ── consumption-side accounting, pump-loop-local by contract ──────────
 	// Only the ALSA goroutine touches these, so they need no synchronisation.
-	playing     bool // mid-stream from the consumer's point of view
 	periods     uint64
 	underruns   uint64
 	minDepth    int   // -1 = nothing consumed yet this stream
@@ -136,10 +144,12 @@ func (s *audioStream) pump(period []byte, wireBytes int) (bool, error) {
 	}
 	newStream := !s.active
 	s.active = true
-	s.mu.Unlock()
-
+	// Under mu with active, so abandonIdleSince sees a period and the
+	// stream it belongs to together.
 	now := time.Now().UnixNano()
 	s.lastWireNs.Store(now)
+	s.mu.Unlock()
+
 	if newStream {
 		s.recvFirstNs.Store(now)
 		s.recvMaxGapNs.Store(0)
@@ -160,6 +170,16 @@ func (s *audioStream) pump(period []byte, wireBytes int) (bool, error) {
 	}
 }
 
+// arriving reports whether a stream is still coming in over the wire: begun
+// and not yet ended. A stream whose EOS was lost with the link would read as
+// arriving forever, so it also needs a period within stale.
+func (s *audioStream) arriving(now time.Time, stale time.Duration) bool {
+	s.mu.Lock()
+	active := s.active
+	s.mu.Unlock()
+	return active && now.UnixNano()-s.lastWireNs.Load() < stale.Nanoseconds()
+}
+
 // endStream marks the EOS. Called from the WS read goroutine the instant the
 // frame arrives, so by the time the pump loop drains the channel the flag is
 // already set and the drain is not counted as an underrun.
@@ -171,104 +191,71 @@ func (s *audioStream) pump(period []byte, wireBytes int) (bool, error) {
 // Measured after this was briefly wrong: a 2800ms response reported complete
 // after 15 periods (640ms), which ended the turn, cleared the ring and
 // released the duck while the device was still holding most of the audio.
-// arriving reports whether a stream is still coming in over the wire: begun
-// and not yet ended. A stream whose EOS was lost with the link would read as
-// arriving forever, so it also needs a period within stale.
-func (s *audioStream) arriving(now time.Time, stale time.Duration) bool {
-	s.mu.Lock()
-	active := s.active
-	s.mu.Unlock()
-	return active && now.UnixNano()-s.lastWireNs.Load() < stale.Nanoseconds()
-}
-
+//
+// An EOS with no stream to end does not arm it either: the controller closes a reply
+// cancelled before its first period with a bare EOS, and one arriving after
+// the cancel's flush undid what flush had just cleared (#1450).
 func (s *audioStream) endStream() {
 	s.mu.Lock()
+	wasActive := s.active
 	s.active = false
 	wasDiscarding := s.discarding
 	s.discarding = false
 	s.mu.Unlock()
-	if wasDiscarding {
+	if wasDiscarding || !wasActive {
 		return
 	}
 	s.eosPending.Store(true)
+}
+
+// abandonIdleSince ends a stream whose EOS was lost with the link: called
+// when a data connection closes, with the moment it closed. Without it the
+// stream stays active until some later EOS, which held the wake bar at
+// bargeInThreshold for four days on a Dot whose link dropped mid-song
+// (2026-10-23), and a stop sent after the drop armed discard with no EOS
+// coming, so the next song was swallowed whole.
+//
+// A replacement connection may already be feeding this plane by the time the
+// old one's cleanup runs, so a stream that received a period after linkLost
+// is the new connection's and is left alone. The queue is not drained: what
+// arrived before the drop still plays out.
+//
+// eosPending follows endStream's rule: armed only for a stream that was
+// playing rather than discarding, so the drain is accounted as an ending and
+// nothing is left armed for the next stream.
+func (s *audioStream) abandonIdleSince(linkLost time.Time) bool {
+	s.mu.Lock()
+	if !s.active || s.lastWireNs.Load() > linkLost.UnixNano() {
+		s.mu.Unlock()
+		return false
+	}
+	wasDiscarding := s.discarding
+	s.active = false
+	s.discarding = false
+	s.mu.Unlock()
+	if !wasDiscarding {
+		s.eosPending.Store(true)
+	}
+	return true
 }
 
 // flush drops everything queued and, if a stream is mid-flight, arms discard
 // so the remainder still in TCP buffers is swallowed rather than played.
 //
 // eosPending is set so the drain the pump loop is about to see is accounted
-// as an end of stream rather than an underrun.
-//
-// **Only for a producer that will send an end-of-stream.** discarding is
-// cleared by nothing else, so a producer that simply stops writing leaves this
-// channel swallowing every period it is ever given again — silently, since
-// pump reports a discarded period as success. Use dropQueue where no EOS is
-// coming; see its comment for the four hours that rule cost.
+// as an end of stream rather than an underrun. That drain only comes while
+// playing: a cancel while idle, before the reply starts, or pressed again
+// after the drain has nothing to consume the flag, and the NEXT stream would
+// report itself complete at its first mid-stream dip. It is cleared then, not
+// just left alone, because the EOS of a reply too short to prime has already
+// set it.
 func (s *audioStream) flush() {
 	s.mu.Lock()
 	if s.active {
 		s.discarding = true
 	}
 	s.mu.Unlock()
-	s.eosPending.Store(true)
-	s.drainQueue()
-}
-
-// dropQueue throws away what is queued WITHOUT arming discard, for a producer
-// that has no end-of-stream to clear it with.
-//
-// # Why this exists
-//
-// Measured on hardware 2026-09-13. The music plane has four flushers and
-// three of them are local producers — librespot and shairport-sync write to a
-// pipe and simply stop; nothing sends an EOS, ever. `flush` armed discard for
-// them anyway, and `endStream` is the only thing that clears it, so:
-//
-//	Spotify plays, its track ends -> FlushMusic -> discarding = true
-//	AirPlay claims the plane, writes periods -> pump swallows every one
-//	-> returns (false, nil), which is SUCCESS
-//
-// so the claim never lapses, no error is logged, shairport keeps decoding at
-// full tilt, the AirPlay volume slider still moves the codec — and there is no
-// sound, for as long as librespot's PROCESS lives. That is the shape of it:
-// every signal a person would check says healthy, because the one thing that
-// went wrong reports itself as a normal outcome.
-//
-// # And it clears the flag rather than merely not setting it
-//
-// Deliberate: that repairs a channel already stuck, instead of only sparing
-// the next one. A device in this state cannot be talked out of it from the
-// network — the fault is in the path the audio takes.
-func (s *audioStream) dropQueue() {
-	s.mu.Lock()
-	s.discarding = false
-	s.mu.Unlock()
-	s.eosPending.Store(true)
-	s.drainQueue()
-}
-
-// clearDiscard lifts a discard WITHOUT touching the queue or the stream.
-//
-// This is the whole of what a plane handover needs, and the distinction cost
-// a regression to learn: dropQueue also marks an end of stream, so calling it
-// on every handover made the speaker declare the music complete each time a
-// source changed — which re-arms the prime gate, and the next source waits for
-// the buffer to refill before a sound comes out. Measured as "AirPlay after
-// Spotify took a while", and as five stream completions in one minute.
-//
-// What a handover has to undo is exactly one thing: a discard the PREVIOUS
-// owner armed, which was armed for its remainder and not for the audio now
-// arriving. The queue is not this hook's business — the arbiter has already
-// evicted whoever filled it — and there is no stream ending, because the plane
-// changing hands is not a producer saying it has finished.
-func (s *audioStream) clearDiscard() {
-	s.mu.Lock()
-	s.discarding = false
-	s.mu.Unlock()
-}
-
-// drainQueue empties the ring without blocking.
-func (s *audioStream) drainQueue() {
+	s.eosPending.Store(s.playing.Load())
 	for {
 		select {
 		case <-s.ch:
@@ -285,23 +272,19 @@ func (s *audioStream) isActive() bool {
 	return s.active
 }
 
-// queuedPeriods is how many periods are waiting in the ring, unmixed and
-// unplayed. The ALSA pump loop pops from the same channel, so this is a
-// snapshot and one period may be popped and not yet written — a single
-// period of slop on a figure whose point is the hundreds of milliseconds the
-// hardware pointer cannot see at all.
-func (s *audioStream) queuedPeriods() int {
-	return len(s.ch)
-}
-
 // playedWithin reports whether this plane is audible: audio still arriving,
 // queued to play, or a period played within hold.
 //
 // isActive alone clears at EOS, and a reply arrives far faster than it plays
 // (recvSpan 112ms for a ~3s answer, measured 2026-09-22), so it was false for
 // nearly all of the time the reply was actually heard.
+//
+// "Still arriving" is arriving(), not isActive: a music stream whose EOS was
+// lost with the link stays active until the next stream ends, and isActive
+// held the wake bar at bargeInThreshold for four days on a Dot whose link
+// dropped mid-song (2026-10-23).
 func (s *audioStream) playedWithin(now time.Time, hold time.Duration) bool {
-	if s.isActive() || len(s.ch) > 0 {
+	if s.arriving(now, eosLostAfter) || len(s.ch) > 0 {
 		return true
 	}
 	last := s.lastTakeNs.Load()
@@ -321,7 +304,7 @@ func (s *audioStream) ready(prime int) bool {
 	if n == 0 {
 		return false
 	}
-	if s.playing {
+	if s.playing.Load() {
 		return true
 	}
 	return n >= prime || s.eosPending.Load()
@@ -329,10 +312,18 @@ func (s *audioStream) ready(prime int) bool {
 
 // take removes one period, updating the consumption-side accounting.
 // Only called when ready() said so, and only from the ALSA goroutine.
-func (s *audioStream) take() []byte {
+//
+// The second result is true for the FIRST period of its stream — the moment
+// this plane actually starts playing, as against the moment audio started
+// ARRIVING on the wire. A controller has only the arrival, so it estimates the
+// start from the first period it put on the socket and leads the speaker by up
+// to the prime window; this is the ALSA write, which is also where the level
+// tap the meter ring renders is read (#203).
+func (s *audioStream) take() ([]byte, bool) {
 	select {
 	case period := <-s.ch:
-		s.playing = true
+		first := s.periods == 0
+		s.playing.Store(true)
 		s.periods++
 		s.lastTakeNs.Store(time.Now().UnixNano())
 		// Buffer margin: occupancy remaining *after* taking this period.
@@ -354,9 +345,9 @@ func (s *audioStream) take() []byte {
 		if s.firstPumpNs == 0 {
 			s.firstPumpNs = time.Now().UnixNano()
 		}
-		return period
+		return period, first
 	default:
-		return nil
+		return nil, false
 	}
 }
 
@@ -366,7 +357,7 @@ func (s *audioStream) take() []byte {
 //
 // Returns the stats to report, or nil for an underrun.
 func (s *audioStream) drained() *StreamStats {
-	s.playing = false
+	s.playing.Store(false)
 	if !s.eosPending.Swap(false) {
 		// Mid-stream drain: the WS sender fell behind realtime playback and
 		// a silence gap is being injected — the audible stutter on weak WiFi

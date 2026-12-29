@@ -1,6 +1,7 @@
 package server
 
 import (
+	"golang.org/x/sys/unix"
 	"log"
 	"math"
 	"sync"
@@ -8,11 +9,11 @@ import (
 	"time"
 
 	internalLed "github.com/wilbowes/EchoMuse/internal/bindings/led"
+	"github.com/wilbowes/EchoMuse/pkg/board"
 	"github.com/wilbowes/EchoMuse/pkg/buttons"
 	"github.com/wilbowes/EchoMuse/pkg/led"
 	"github.com/wilbowes/EchoMuse/pkg/mic"
 	"github.com/wilbowes/EchoMuse/pkg/speaker"
-	"golang.org/x/sys/unix"
 )
 
 // ledMode controls which subsystem currently owns the LED ring.
@@ -59,6 +60,10 @@ type Server struct {
 	flash   flashState
 	flashMu sync.Mutex
 
+	// identify is the ring's top layer (identify.go).
+	identify   identifyState
+	identifyMu sync.Mutex
+
 	// audioLevel holds the live speaker RMS as float64 bits — written by
 	// the speaker's ALSA pump via SetAudioLevel, read by the meter anim.
 	audioLevel atomic.Uint64
@@ -84,19 +89,17 @@ func NewServer(buttonController buttons.Controller, microphone mic.Microphone, s
 		speaker:          speaker,
 	}
 
-	// Volume controller uses a getter so it handles the nil-during-boot window safely
-	server.volume = newVolumeController(func() led.Controller {
-		server.ledMu.Lock()
-		defer server.ledMu.Unlock()
-		return server.ledController
-	})
+	// Volume controller uses a getter so it handles the nil-during-boot window
+	// safely. Painters get the ring behind the identify gate (identify.go).
+	server.volume = newVolumeController(server.gatedLED)
 
 	// Mute controller — same LED getter pattern
-	server.mute = newMuteController(func() led.Controller {
-		server.ledMu.Lock()
-		defer server.ledMu.Unlock()
-		return server.ledController
-	}, nil)
+	server.mute = newMuteController(server.gatedLED, nil)
+
+	// Give volume controller access to mute state so it can restore the red ring
+	server.volume.isMuted = func() bool {
+		return server.mute.IsMuted()
+	}
 
 	// When the volume arc's display window ends, hand the ring back to the
 	// last controller-set state (listening/thinking/playing mid-turn, all
@@ -110,11 +113,15 @@ func NewServer(buttonController buttons.Controller, microphone mic.Microphone, s
 	// Restore persisted mute state before the persist hook is wired, so the
 	// restore itself doesn't rewrite the file. Mute is device-sovereign —
 	// it must come back with or without a controller.
-	if st, ok := loadDeviceState(stateReadPath()); ok && st.Muted {
+	if st, ok := loadDeviceState(statePath); ok && st.Muted {
 		server.mute.RestoreMuted() // ADC only; LEDs painted after init below
 	}
+	latchMuted := internalLed.PrivacyLatch() && server.mute.restoreFromLatch()
 	server.mute.persist = func() {
 		saveDeviceState(statePath, deviceState{Muted: server.mute.IsMuted()})
+	}
+	if latchMuted {
+		server.mute.persist()
 	}
 
 	go func() {
@@ -147,15 +154,19 @@ func NewServer(buttonController buttons.Controller, microphone mic.Microphone, s
 		}
 
 		// A muted state restored from state.json was applied to the ADC
-		// before the LED hardware was ready — light the button LED now.
-		// The RING is not touched: mute has no claim on it any more, and
-		// painting one here would fight whatever Home Assistant has set as
-		// the ring's resting colour.
+		// before the LED hardware was ready — paint the red ring and
+		// button LED now.
 		if server.mute.IsMuted() {
+			server.mute.showMuteLEDs()
 			setMuteButtonLED(true)
 		}
-		// Amazon's privacy driver boots unmuted whatever we restored.
-		server.mute.reconcilePrivacySoon()
+		// amz_privacy boots unmuted whatever we restored; gpio-privacy may
+		// have changed while we were not running.
+		if internalLed.PrivacyLatch() {
+			go server.mute.monitorLatch()
+		} else {
+			server.mute.reconcilePrivacySoon()
+		}
 	}()
 
 	return server
@@ -195,37 +206,6 @@ func (s *Server) SetVolume(level int) {
 // the silent boot-time SeedVolume path.
 func (s *Server) SetRemoteVolumeArc(enabled bool) {
 	s.remoteVolumeArc.Store(enabled)
-}
-
-// SetVolumeFromAirPlay applies a volume a phone chose on its AirPlay slider,
-// and SHOWS the ring — unlike SetVolume above.
-//
-// The ring is the difference and it is deliberate. A controller command is
-// nobody standing at the device, so lighting the ring reads as a glitch; an
-// AirPlay slider is a person moving a control and watching for the speaker to
-// answer, which is the same thing a button press is. `Set(level, true)` is
-// the path the physical buttons already take.
-//
-// It also marks the volume SEEDED, so the controller's stored startupVolume
-// cannot land on top of it later in the run and undo a change the user just
-// made. That is the same reason SetVolume marks it: whoever moved it last
-// meant it.
-func (s *Server) SetVolumeFromAirPlay(level int) {
-	s.volumeSeeded.Store(true)
-	s.volume.Set(level, true)
-}
-
-// SetVolumeFromSpotify is the same thing for Spotify Connect's slider, and it
-// is a separate method rather than a shared one so the two remain
-// independently greppable — the volume path is where a wrong caller is
-// hardest to notice, because the symptom is a level rather than an error.
-//
-// Both mark the volume SEEDED: somebody has just set it deliberately, so the
-// controller's stored startupVolume must not land on top of that at the next
-// config push. Same reason as AirPlay's.
-func (s *Server) SetVolumeFromSpotify(level int) {
-	s.volumeSeeded.Store(true)
-	s.volume.Set(level, true)
 }
 
 // SeedVolume restores the controller's stored startupVolume — the source of
@@ -275,20 +255,16 @@ func (s *Server) SetVolumeChangeCallback(cb func(level int)) {
 
 // MuteToggle toggles mic mute state — called by button handler.
 func (s *Server) MuteToggle() {
+	if internalLed.PrivacyLatch() {
+		s.mute.syncLatch(true) // the event reports a change, not a press
+		return
+	}
 	s.mute.Toggle()
 }
 
 // SetMuteChangeCallback wires a callback invoked when mute state changes.
 func (s *Server) SetMuteChangeCallback(cb func(muted bool)) {
 	s.mute.SetOnMuteChange(cb)
-}
-
-// MuteFromController mutes the microphone on a request that arrived over the
-// network. One-way by design — there is no UnmuteFromController, and adding
-// one would defeat the point: only the physical button gives the microphone
-// back. See the mute_set case in internal/client/control.go.
-func (s *Server) MuteFromController() {
-	s.mute.MuteOnly()
 }
 
 // IsMuted returns true when the mic is muted — used to block dot button.
@@ -300,6 +276,27 @@ func (s *Server) IsMuted() bool {
 // turn's listening frame can paint immediately. See volumeController.
 func (s *Server) CancelVolumeDisplay() {
 	s.volume.CancelDisplay()
+}
+
+// RestoreMuteRing re-applies the red mute ring IF the device is muted. Called
+// on reconnect to recover the visual state that the orange pulse animation
+// overwrote.
+//
+// The guard is the whole function. Without it this painted a full red ring on
+// every reconnect regardless of mute state — and a device pending approval
+// reconnects repeatedly, so the pending pulse was interrupted by a red flash
+// every time, on a device whose mic was not muted. Seen on 3611NF's first emOS
+// boot, 2026-09-06, and read as a fault indicator, which is exactly what a red
+// ring means to anyone looking at it.
+//
+// Every other painter of this ring already checks: server.go's startup path
+// gates on IsMuted(), and volume.go's display-expiry gates on isMuted(). This
+// was the one that did not.
+func (s *Server) RestoreMuteRing() {
+	if !s.mute.IsMuted() {
+		return
+	}
+	s.mute.showMuteLEDs()
 }
 
 // SetLinkDown records whether the device currently has a controller session.
@@ -378,15 +375,48 @@ func (s *Server) LEDModeSystem() { s.SetLEDMode(ledModeSystem) }
 // LEDModeDirection releases the LED ring back to the beamformer arc.
 func (s *Server) LEDModeDirection() { s.SetLEDMode(ledModeDirection) }
 
+// ringLEDFor is the LED nearest angleDeg on a 12-LED ring whose LED 0 sits at
+// led0 degrees, both clockwise from 12 o'clock. On both Dots the LEDs straddle
+// the hours (225 and 195), so 6 o'clock lands halfway and takes the LED
+// clockwise of it: directionLift lights both.
+func ringLEDFor(angleDeg, led0 float64) int {
+	i := int(math.Floor((angleDeg-led0)/30+0.5)) % 12
+	if i < 0 {
+		i += 12
+	}
+	return i
+}
+
+// directionLift is how much each LED brightens to point at angleDeg: the LED
+// there strongly and its neighbours softly, or, for a direction nearer the gap
+// between two LEDs than either, those two alike and nothing else. One bright
+// LED is up to 15 degrees off, which on both Dots is every hour: a talker at 6
+// o'clock got the LED past it (41C8, Wil, 2026-12-29).
+func directionLift(angleDeg, led0 float64) (lift [12]int) {
+	near := ringLEDFor(angleDeg, led0)
+	// How far past that LED's centre, -15 to 15.
+	off := math.Mod(angleDeg-led0-float64(near)*30+720+180, 360) - 180
+	next, prev := (near+1)%12, (near+11)%12
+	switch {
+	case off > 7.5:
+		lift[near], lift[next] = 150, 150
+	case off < -7.5:
+		lift[near], lift[prev] = 150, 150
+	default:
+		lift[near], lift[next], lift[prev] = 150, 60, 60
+	}
+	return lift
+}
+
 // SetDirectionLEDs overlays a direction marker onto the current LED ring state.
 func (s *Server) SetDirectionLEDs(angleDeg float64) {
 	if angleDeg < 0 {
 		return
 	}
-	// Same paint suppressions as SetLEDs: the volume arc owns the ring
-	// for its display window and a flash holds it briefly. Mute no longer
-	// suppresses anything — see suppressPaint.
-	if s.volume.DisplayActive() || s.flashActive() {
+	// Same paint suppressions as SetLEDs: the volume arc owns the ring for
+	// its display window, the mute ring is device-sovereign, and a flash
+	// holds it briefly.
+	if s.volume.DisplayActive() || s.mute.IsMuted() || s.flashActive() || s.identifyActive() {
 		return
 	}
 
@@ -397,47 +427,29 @@ func (s *Server) SetDirectionLEDs(angleDeg float64) {
 		return
 	}
 
-	s.ledMu.Lock()
-	lc := s.ledController
-	s.ledMu.Unlock()
+	lc := s.gatedLED()
 	if lc == nil {
 		return
 	}
 
-	const (
-		nLEDs     = 12
-		ledOffset = 240
-	)
-
-	normAngle := int(math.Round(angleDeg/30)) * 30
-	primary := ((normAngle - ledOffset + 360) % 360) / 30 % nLEDs
-	secondary := (primary + 1) % nLEDs
-	tertiary := (primary + nLEDs - 1) % nLEDs
+	const nLEDs = 12
+	lift := directionLift(angleDeg, board.CurrentLayout().RingLED0)
 
 	s.baseLEDsMu.Lock()
 	base := s.baseLEDs
 	s.baseLEDsMu.Unlock()
 
-	leds := make([]led.Led, nLEDs)
-	for i := range leds {
-		leds[i] = base[i]
-		leds[i].ID = i
-	}
-
 	// Scene-agnostic highlight: brighten the base ring colour toward white
 	// rather than painting hardcoded green — the listening ring can be any
 	// colour now (LED scenes), and a green marker on e.g. a crimson ring
-	// read as a glitch. Primary gets a strong lift, neighbours a soft one.
-	brighten := func(l led.Led, add int) led.Led {
-		l.R = clampAdd(l.R, add)
-		l.G = clampAdd(l.G, add)
-		l.B = clampAdd(l.B, add)
-		return l
+	// read as a glitch.
+	leds := make([]led.Led, nLEDs)
+	for i := range leds {
+		l := base[i]
+		l.ID = i
+		l.R, l.G, l.B = clampAdd(l.R, lift[i]), clampAdd(l.G, lift[i]), clampAdd(l.B, lift[i])
+		leds[i] = l
 	}
-	leds[primary] = brighten(base[primary], 150)
-	leds[secondary] = brighten(base[secondary], 60)
-	leds[tertiary] = brighten(base[tertiary], 60)
-	leds[primary].ID, leds[secondary].ID, leds[tertiary].ID = primary, secondary, tertiary
 
 	if err := lc.SetLEDs(leds...); err != nil {
 		log.Printf("SetDirectionLEDs error: %v", err)
@@ -493,7 +505,7 @@ func (s *Server) SetLEDs(leds []led.Led, listeningHint *bool) {
 	}
 	s.listeningLEDs = listeningRing
 	s.baseLEDsMu.Unlock()
-	if s.flashActive() || suppressPaint(s.volume.DisplayActive()) {
+	if s.flashActive() || suppressPaint(s.volume.DisplayActive(), s.mute.IsMuted(), s.LinkDown()) {
 		return
 	}
 	s.paintBaseLEDs()
@@ -503,35 +515,25 @@ func (s *Server) SetLEDs(leds []led.Led, listeningHint *bool) {
 // truth table can be tested without hardware — the same reason the
 // controller keeps its link-auth and barge decisions out of their callers.
 //
-// One rule is left, and the two that went are worth recording because the
-// second only existed to work around the first:
-//
 //   - volumeActive: the arc owns the ring for its 2s window against
-//     animations, which repaint ~every 100ms and would stomp it in one
-//     frame. It is protection from repaint churn, not from the user.
-//
-//   - muted used to suppress every paint, because the red mute ring was the
-//     mute indicator and a cancelled turn's LED cleanup would otherwise
-//     clear it. The ring is no longer a mute indicator — the button's own
-//     GPIO LED is, and always was in parallel — so there is nothing left to
-//     defend and the ring belongs to whoever asks for it.
-//
-//   - linkDown was the exception to that exception: the orange "no
-//     controller" pulse had to paint THROUGH the mute suppression, because a
-//     muted device with nothing above it showing red says "muted and
-//     working", which is false. With mute no longer suppressing, the pulse
-//     paints like any other frame and the special case dissolves. Removing
-//     the cause removed the workaround — worth noticing, because the
-//     workaround looked like the load-bearing part.
-func suppressPaint(volumeActive bool) bool {
-	return volumeActive
+//     animations, which repaint ~every 100ms and would stomp it in one frame.
+//   - muted: the red ring is device-sovereign, so a cancelled turn's LED
+//     cleanup cannot clear it.
+//   - linkDown: ...unless there is no controller, in which case the ring
+//     belongs to the link pulse. Red on a device with nothing above it is
+//     not less informative than orange, it is false — it says "muted and
+//     working". The mute BUTTON's own LED keeps reporting the mic, so
+//     nothing about the mute state stops being visible.
+func suppressPaint(volumeActive, muted, linkDown bool) bool {
+	if volumeActive {
+		return true
+	}
+	return muted && !linkDown
 }
 
 // paintBaseLEDs paints the ring from the stored controller state.
 func (s *Server) paintBaseLEDs() {
-	s.ledMu.Lock()
-	lc := s.ledController
-	s.ledMu.Unlock()
+	lc := s.gatedLED()
 	if lc == nil {
 		return
 	}

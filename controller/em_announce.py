@@ -32,14 +32,19 @@ import numpy as np
 
 log = logging.getLogger("revoice.announce")
 
-# Whole-announcement cap: fetch plus playback. Sized to sit well under HA's
-# _ANNOUNCEMENT_TIMEOUT_SEC (5 minutes) so WE are the side that gives up and
-# replies, rather than leaving HA holding _is_announcing.
+# How long we wait for anything other than playback, the fetch above all.
+ANNOUNCE_TIMEOUT_S = 120.0
+
+# The cap on the whole announcement, playback included: just under HA's
+# _ANNOUNCEMENT_TIMEOUT_SEC (5 minutes), so WE are the side that gives up and
+# replies, rather than leaving HA holding _is_announcing. Playback had the 120s
+# above until 2026-12-28, which was harmless while a clip was written to the
+# socket at once; paced (#1453), it cut a 150s clip at 124s.
 #
 # The layer below is already bounded (audio_duration * 2 + 10s in
-# em_controller._run_post_turn_playback), which is what the layer below always
+# em_playback.run_post_turn_playback), which is what the layer below always
 # looks like.
-ANNOUNCE_TIMEOUT_S = 120.0
+ANNOUNCE_LIMIT_S = 290.0
 
 
 # How much quiet a message ends on when the Echo listens straight after it.
@@ -52,6 +57,43 @@ LISTEN_TAIL_MS = 200
 # quiet voice is not taken for silence and a noisy pad is still found.
 _QUIET_DB = -40.0
 _TAIL_FRAME_MS = 10
+
+# How long a wake waits for the announcement it cut to unwind before its turn
+# starts. The Echo has flushed the audio itself, so its playback_stats is
+# normally tens of ms away (41C8, 2026-11-20); inside the Echo's 3s ack limit.
+STOP_FOR_WAKE_S = 1.0
+
+
+def wake_takes_turn(ev: dict, barge_in_enabled: bool) -> bool:
+    """Whether a private wake over an announcement no turn owns starts a turn.
+
+    Yes exactly when the Echo cut the announcement itself: heard over its own
+    playback with barge-in on (device listen.CutReplyOnBarge). Declining that
+    one left the announcement dead and nothing listening (41C8, 2026-11-20).
+    Any other wake leaves the announcement playing and is declined, as before.
+    """
+    return bool(ev.get("barge")) and bool(barge_in_enabled)
+
+
+async def stop_then_turn(device, ev: dict, turn: Callable[..., Awaitable[None]],
+                         timeout: float = STOP_FOR_WAKE_S, poll: float = 0.02) -> None:
+    """Stop the announcement a wake cut, then run that wake's turn.
+
+    cancel_event ends the playback even if the Echo's report is late, and HA
+    is told the announcement did not finish. The turn clears cancel_event, so
+    it must not start before the playback has seen it: waited on `speaking`,
+    which the playback clears in its finally. Past the timeout the turn runs
+    anyway; the person asked for it.
+    """
+    device.cancel_event.set()
+    loop = asyncio.get_event_loop()
+    end = loop.time() + timeout
+    while device.speaking and loop.time() < end:
+        await asyncio.sleep(poll)
+    if device.speaking:
+        log.warning(f"[{device.device_id}] announcement still playing {timeout:.1f}s "
+                    f"after the wake that cut it — starting the turn anyway")
+    await turn(device, ev)
 
 
 def set_trailing_quiet(pcm: bytes, rate: int, tail_ms: int = LISTEN_TAIL_MS) -> bytes:
@@ -86,6 +128,7 @@ async def run(
     on_finished: Callable[[bool], None],
     log_name: str = "",
     timeout: float = ANNOUNCE_TIMEOUT_S,
+    limit: float = ANNOUNCE_LIMIT_S,
     preannounce_media_id: str = "",
     tail: Optional[Callable[[bytes], bytes]] = None,
 ) -> bool:
@@ -108,24 +151,41 @@ async def run(
 
     **A preannounce failure is not an announcement failure.** The chime is a
     cue for the message; a missing cue is worth a log line, not a swallowed
-    announcement, and `ok` reports the MESSAGE. Both share one timeout budget
-    so a wedged chime cannot extend the whole thing past it.
+    announcement, and `ok` reports the MESSAGE. Both share one `limit`, so a
+    wedged chime cannot extend the whole thing past it.
+
+    `timeout` bounds each stretch without audio in hand; while something plays
+    only `limit` applies, because playback takes as long as the clip does.
 
     `tail` reshapes the end of the MESSAGE before it plays, and is passed when
     the Echo will listen straight after (`set_trailing_quiet`). The chime is
     left as it is: nothing waits on its last note.
     """
     ok = False
+    loop = asyncio.get_running_loop()
+    end = loop.time() + limit
     try:
         if not media_id:
             log.warning(f"[{log_name}] AnnounceRequest with no media_id")
         else:
-            ok = await asyncio.wait_for(
-                _preannounce_then_play(
-                    media_id, preannounce_media_id, fetch, play, log_name, tail),
-                timeout)
+            async with asyncio.timeout(min(timeout, limit)) as cap:
+                timed = None
+                if play is not None:
+                    speak = play
+
+                    async def timed(pcm: bytes):
+                        cap.reschedule(end)
+                        try:
+                            return await speak(pcm)
+                        finally:
+                            if not cap.expired():
+                                cap.reschedule(min(loop.time() + timeout, end))
+
+                ok = await _preannounce_then_play(
+                    media_id, preannounce_media_id, fetch, timed, log_name, tail)
     except (asyncio.TimeoutError, TimeoutError):
-        log.error(f"[{log_name}] Announce timed out after {timeout}s")
+        log.error(f"[{log_name}] Announce timed out after "
+                  f"{loop.time() - end + limit:.0f}s")
     except Exception as e:
         log.error(f"[{log_name}] Announce fetch/play error: {e}")
     finally:

@@ -58,15 +58,15 @@ func TestWithoutADeviceVolumeTheServerVolumeIsAGain(t *testing.T) {
 	}
 }
 
-// The Echo's scale is 0..127 (unity at 127); HA maps it proportionally and
-// so must this, so one volume reads one number everywhere.
-func TestVolumeMappingRoundTrips(t *testing.T) {
-	for pct := 0; pct <= 100; pct++ {
-		if got := LevelToPercent(PercentToLevel(pct, 127), 127); got != pct {
-			t.Errorf("%d%% -> %d -> %d%%", pct, PercentToLevel(pct, 127), got)
-		}
+// The goodbye reason for stopping follows the spec's meanings
+// (messaging.md, client/goodbye): switching the player off is going
+// offline ('shutdown', server reconnects when it reappears), never
+// 'user_request', which tells that server to stay away for good.
+func TestStopReason(t *testing.T) {
+	if got := StopReason(false); got != "shutdown" {
+		t.Fatalf("switched off: got %q, want shutdown", got)
 	}
-	if PercentToLevel(100, 127) != 127 || LevelToPercent(127, 127) != 100 || PercentToLevel(0, 127) != 0 {
-		t.Error("endpoints")
+	if got := StopReason(true); got != "restart" {
+		t.Fatalf("restarting: got %q, want restart", got)
 	}
 }

@@ -47,6 +47,7 @@ without them nothing correlates — but nothing else is.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
@@ -149,7 +150,7 @@ _COUNTER_FIELDS = (
 # Markers name the line, not the field. `text=` used to be here for the turn
 # trace, but it also matched the AnnounceRequest line, whose `text=` is a TTS
 # string HA sent us rather than speech, and which is the only record that an
-# announcement arrived at all (#507). That line falls through to _QUOTED.
+# announcement arrived at all (#507). That line falls through to _redact_quoted.
 _LOG_DROP = (
     "STT result",
     "[TURN]",
@@ -165,17 +166,73 @@ _LOG_DROP = (
 # plain forms are the fallback for text that is not repr (device shell
 # output, exception text via _scrub), where a value ending in a backslash
 # would otherwise never close.
-_QUOTED = re.compile(
-    r"'(?:[^'\\]|\\.)*'" r'|"(?:[^"\\]|\\.)*"' r"|'[^']*'" r'|"[^"]*"'
-)
+
+
+def _closing(ln: str, quote: str) -> list[int]:
+    """For each index, where a string whose body starts there closes, or -1.
+
+    Filled from the right, so an unclosed string costs one pass. The regex
+    this replaced, '(?:[^'\\\\]|\\\\.)*', rescanned the rest of the line from
+    every quote (CodeQL py/polynomial-redos).
+    """
+    n = len(ln)
+    ends = [-1] * (n + 2)
+    for i in range(n - 1, -1, -1):
+        if ln[i] == quote:
+            ends[i] = i
+        elif ln[i] != "\\":
+            ends[i] = ends[i + 1]
+        elif i + 1 < n and ln[i + 1] != "\n":
+            ends[i] = ends[i + 2]
+    return ends
+
+
+def _redact_quoted(ln: str) -> str:
+    """Replace every quoted string, repr escapes first, then plain quotes."""
+    ends = {q: _closing(ln, q) for q in "'\"" if q in ln}
+    if not ends:
+        return ln
+    out, i = [], 0
+    while i < len(ln):
+        end = -1
+        if ln[i] in ends:
+            end = ends[ln[i]][i + 1]
+            if end < 0:
+                end = ln.find(ln[i], i + 1)
+        if end < 0:
+            out.append(ln[i])
+            i += 1
+        else:
+            out.append("<redacted>")
+            i = end + 1
+    return "".join(out)
+
+
 _URL = re.compile(r"""https?://[^\s'"]+""")
 
-# Bare network identifiers in log prose — "Device connected: ... at 10.10.1.60"
+# Bare network identifiers in log prose — "Device connected: ... at 192.0.2.60"
 # is not quoted and is not a URL, so neither of the rules above catches it.
 # Found by auditing a REAL bundle against the live database; the synthetic
 # fixture had no such line.
 _IPV4 = re.compile(r"""\b\d{1,3}(?:\.\d{1,3}){3}\b""")
 _MAC = re.compile(r"""\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b""")
+
+# IPv6, by shape and then by parser: a clock time has the shape and is not one.
+_IPV6 = re.compile(
+    r"(?<![\w:])[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}(?:%\w+)?(?![\w:])")
+
+# An SSID is 0-32 arbitrary bytes, so nothing after one of these can be told
+# apart from it: the rest of the line goes. `scan_ssid=1` and `bssid=` are not
+# names. A raw 64-hex psk is not quoted, so _redact_quoted never sees it.
+# No `$`: a log entry can hold several lines, and an anchor there both misses
+# a name on any line but the last and goes quadratic looking for it.
+_SSID_FIELD = re.compile(r"(?<![a-z_])ssid=(.*)", re.I)
+_PSK_FIELD = re.compile(r"(?<![a-z_])psk=.*", re.I)
+_JOINING = re.compile(r"\bJoining (.*)")
+
+# Below this a name is left to the shape rules: replacing every "a" in a log
+# destroys it and hides nothing.
+_MIN_NAME = 3
 
 # A console password record — "<iterations>:<salt hex>:<hash hex>". Caught in
 # log prose as well as in config, because the config rule works on KEY NAMES
@@ -186,6 +243,38 @@ _MAC = re.compile(r"""\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b""")
 # passphrase it was made from. Same reasoning as the account-name rule below,
 # which was added after a real bundle carried names in prose.
 _PW_RECORD = re.compile(r"""\b\d{1,9}:[0-9a-fA-F]{8,}:[0-9a-fA-F]{64}\b""")
+
+
+def _ipv6(m: re.Match) -> str:
+    try:
+        ipaddress.IPv6Address(m.group(0).partition("%")[0])
+    except ValueError:
+        return m.group(0)
+    return "<ip>"
+
+
+def _name_pattern(names) -> re.Pattern | None:
+    """Match any of `names` where it stands alone, longest first."""
+    names = sorted({n for n in names if n and len(n) >= _MIN_NAME},
+                   key=len, reverse=True)
+    if not names:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, names)) + r")(?!\w)",
+                      re.IGNORECASE)
+
+
+def _clean(ln: str) -> str:
+    """The substitutions every published line gets, whatever it came from."""
+    ln = _PSK_FIELD.sub("psk=<redacted>", ln)
+    ln = _SSID_FIELD.sub("ssid=<network>", ln)
+    # Quotes before URLs: a URL pattern run first would eat a closing quote
+    # and leave the line malformed.
+    ln = _redact_quoted(ln)
+    ln = _URL.sub("<url>", ln)
+    ln = _IPV4.sub("<ip>", ln)
+    ln = _MAC.sub("<mac>", ln)
+    ln = _PW_RECORD.sub("<redacted>", ln)
+    return _IPV6.sub(_ipv6, ln)
 
 
 # Device log lines that are pure volume. `[mem]` heap dumps were 89% of the
@@ -346,7 +435,8 @@ def _account_pattern(accounts: dict[str, str]) -> tuple[re.Pattern | None, dict[
                        re.IGNORECASE), roles)
 
 
-def sanitise_log(lines: list[str], accounts: dict[str, str] | None = None) -> list[str]:
+def sanitise_log(lines: list[str], accounts: dict[str, str] | None = None,
+                 hosts=()) -> list[str]:
     """
     Make controller log lines safe to publish.
 
@@ -368,20 +458,19 @@ def sanitise_log(lines: list[str], accounts: dict[str, str] | None = None) -> li
     pseudonym still distinguishes people. This is a single-operator system
     today, so `user-1` would have been a one-to-one alias for a real person's
     account.
+
+    `hosts` are the controller names the user configured. An Echo logs the one
+    it is dialling bare, and only the config says that it is a name.
     """
     users, roles = _account_pattern(accounts or {})
+    named = _name_pattern(hosts)
     out = []
     for ln in lines:
         if any(marker in ln for marker in _LOG_DROP):
             continue
-        # Quotes first: a quoted URL is handled as a quoted string, and a
-        # URL pattern run first would eat the closing quote and leave the
-        # line malformed.
-        ln = _QUOTED.sub("<redacted>", ln)
-        ln = _URL.sub("<url>", ln)
-        ln = _IPV4.sub("<ip>", ln)
-        ln = _MAC.sub("<mac>", ln)
-        ln = _PW_RECORD.sub("<redacted>", ln)
+        if named is not None:
+            ln = named.sub("<host>", ln)
+        ln = _clean(ln)
         if users is not None:
             ln = users.sub(lambda m: f"<{roles.get(m.group(0).lower(), 'user')}>", ln)
         out.append(ln)
@@ -394,16 +483,100 @@ def _pick(row: Any, fields: tuple[str, ...]) -> dict:
     return {f: row[f] for f in fields if f in keys}
 
 
+def _pick_dict(d: Any, fields: tuple[str, ...]) -> dict | None:
+    if not isinstance(d, dict):
+        return None
+    return {k: d[k] for k in fields if k in d}
+
+
+# The BLE scanner's counters (bluetooth.Stats). bdAddr is the Echo's own radio
+# address, so it stays out with the other network identifiers.
+_BLE_STATS_FIELDS = (
+    "scanning", "advertsSeen", "advertsSent", "uniqueAddrs", "hciErrors",
+    "yields", "yieldedMs", "restarts",
+)
+_BLE_MUSIC_FIELDS = (
+    "bursts", "scanMs", "cut", "nearMisses", "lowMarginMs", "reserveMs",
+    "starved", "starvedMs",
+)
+
+
 def redact_stats(stats: Any) -> dict | None:
     """Project a device's live stats onto the allowlist, dropping the rest."""
     if not isinstance(stats, dict):
         return None
-    return {k: stats[k] for k in _STATS_FIELDS if k in stats}
+    out = {k: stats[k] for k in _STATS_FIELDS if k in stats}
+    ble = _pick_dict(stats.get("ble"), _BLE_STATS_FIELDS)
+    if ble is not None:
+        music = _pick_dict(stats["ble"].get("music"), _BLE_MUSIC_FIELDS)
+        if music is not None:
+            ble["music"] = music
+        out["ble"] = ble
+    return out
+
+
+# What the dashboard showed for a device, from em_device_view.merge_device, so
+# a bundle says what the person filing it was looking at. Until format 3 it
+# carried none of this: whether Home Assistant was connected to the satellite
+# (#349, the Echo that lights up and never answers), what the Echo reported
+# about its listening, whether the link was TLS or refused, and why an update
+# failed were all on screen and missing from the file.
+_VIEW_FIELDS = (
+    "wake_word", "aecRef", "androidUserspace", "linkTls", "linkTokenIssued",
+    "firmware_update", "update_in_progress", "update_queued",
+    "emosLatest", "emosUpdateAvailable", "emos_update_in_progress",
+    "emos_update_queued", "emos_update_stage",
+)
+_VIEW_NESTED = {
+    "listen": ("state", "streams", "reason", "clips"),
+    "voiceSatellite": ("port", "listening", "haConnected"),
+    "linkQuality": ("verdict", "lossPct", "minutes"),
+    "bleProxy": ("port", "listening", "haConnected", "haSubscribed",
+                 "advertsReceived", "advertsForwarded", "advertsSeen",
+                 "hciRestarts", "hciErrors", "connections", "encrypted",
+                 "slotsFree"),
+    # clientId, server and group name the player and its peers.
+    "sendspin": ("state", "paired", "pairedWith", "synced", "syncErrUs",
+                 "bufferedMs", "volume", "muted", "delayMs", "unpairedAccess"),
+}
+# Free text: refusal and failure reasons can quote what they failed on.
+_VIEW_TEXT = ("linkRefused", "update_error", "emos_update_error")
+
+
+def _scrub_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    lines = sanitise_log([value])
+    return lines[0] if lines else "<redacted>"
+
+
+def redact_view(view: Any) -> dict:
+    """Project merge_device's output onto the allowlist."""
+    if not isinstance(view, dict):
+        return {}
+    out = {k: view[k] for k in _VIEW_FIELDS if k in view}
+    for key, fields in _VIEW_NESTED.items():
+        if key in view:
+            out[key] = _pick_dict(view[key], fields)
+    for key in _VIEW_TEXT:
+        if key in view:
+            out[key] = _scrub_text(view[key])
+    out["pairRequested"] = bool(view.get("pairRequest"))
+    # The last WiFi change's outcome, without the network it was to.
+    wifi = view.get("wifi") if isinstance(view.get("wifi"), dict) else {}
+    last = wifi.get("last_result") if isinstance(wifi.get("last_result"), dict) else None
+    out["wifiChange"] = {
+        "pending": bool(wifi.get("pending")),
+        "last": None if last is None else {
+            "ok": last.get("ok"), "at": last.get("at"),
+            "error": _scrub_text(last.get("error"))},
+    }
+    return out
 
 
 # The latest boot and wear rows (schema v28), by name for the allowlist's reason.
 _BOOT_FIELDS = (
-    "boot_at", "firmware_ver", "boot_reason", "day", "emmc_rev", "emmc_pre_eol",
+    "boot_at", "firmware_ver", "boot_reason", "prev_clean", "day", "emmc_rev", "emmc_pre_eol",
     "emmc_life_a", "emmc_life_b", "emmc_name", "emmc_date", "emmc_manfid",
 )
 
@@ -423,14 +596,38 @@ def redact_config(config: dict) -> dict:
     part of a bundle, so it is included — but a key whose NAME suggests a
     secret is dropped without needing to know what it is. Belt and braces
     against a future config key nobody thought about.
+
+    `controllerEndpoints` is where the user's controller is, so each entry
+    keeps its ports and only the KIND of address: a name that does not resolve
+    is a different fault from an address that does not answer.
     """
     out = {}
     for k, v in (config or {}).items():
         if any(bad in k.lower() for bad in _CONFIG_DENY):
             out[k] = "<redacted>"
+        elif k == "controllerEndpoints":
+            out[k] = [_redact_endpoint(e) for e in v] if isinstance(v, list) else None
         else:
-            out[k] = v
+            out[k] = _clean(v) if isinstance(v, str) else v
     return out
+
+
+def _redact_endpoint(entry: Any) -> dict:
+    if not isinstance(entry, dict):
+        return {"host": "<redacted>"}
+    out = {k: v for k, v in entry.items() if type(v) is int}
+    try:
+        ipaddress.ip_address(str(entry.get("host", "")).strip("[]"))
+        return {"host": "<ip>", **out}
+    except ValueError:
+        return {"host": "<host>", **out}
+
+
+def _endpoint_hosts(*configs: dict) -> list[str]:
+    """Every controller host named in these configs."""
+    return [str(e["host"]) for c in configs
+            for e in ((c or {}).get("controllerEndpoints") or [])
+            if isinstance(e, dict) and e.get("host")]
 
 
 def build(
@@ -448,16 +645,19 @@ def build(
     device_log: list[str],
     accounts: dict[str, str] | None = None,
     controller_stats: dict | None = None,
+    views: dict[str, dict] | None = None,
 ) -> dict:
     """
     Assemble the bundle. Pure — callers do the I/O, so this is testable
     without a database, and the redaction can be asserted directly.
     """
+    hosts = _endpoint_hosts(fleet_config, *device_configs.values())
     bundle: dict = {
         "generated_at": int(time.time()),
         # 2: controller_log_tail became the CONTROLLER's log; the relayed
         # per-device lines moved to device_log_tail.
-        "format": 2,
+        # 3: devices[].view, what the dashboard showed (redact_view).
+        "format": 3,
         "redaction": (
             "Allowlisted fields only. Contains no speech, no transcripts, no "
             "audio, no device labels, no account names, and no network "
@@ -487,8 +687,8 @@ def build(
         "turns": [_pick(t, _TURN_FIELDS) for t in turns],
         "metrics": [_pick(m, _METRIC_FIELDS) for m in metrics],
         "wake_counters": [_pick(c, _COUNTER_FIELDS) for c in counters],
-        "controller_log_tail": sanitise_log(controller_log, accounts),
-        "device_log_tail": sanitise_log(device_log, accounts),
+        "controller_log_tail": sanitise_log(controller_log, accounts, hosts),
+        "device_log_tail": sanitise_log(device_log, accounts, hosts),
     }
 
     for n, d in enumerate(devices, start=1):
@@ -502,6 +702,7 @@ def build(
         # oddly right now": capabilities decide which HA entities exist,
         # and connected/link tell you whether to trust anything else.
         entry["live"] = live_state.get(did, {})
+        entry["view"] = redact_view((views or {}).get(did))
         bundle["devices"].append(entry)
 
     return bundle
@@ -585,7 +786,7 @@ _NET_LOG_LINES = 200
 _INIT_SVC = re.compile(r"^\[init\.svc\.[a-z0-9_.-]+\]:\s*\[[a-z]+\]$", re.I)
 
 
-def _scrub(text: str) -> list[str]:
+def _scrub(text: str, named: re.Pattern | None = None) -> list[str]:
     """
     Generic backstop applied to every probe, whatever else was done to it.
 
@@ -594,14 +795,15 @@ def _scrub(text: str) -> list[str]:
     own parser, because the parser is the thing most likely to be wrong about
     an output shape nobody has seen: these devices are the ones behaving
     unusually, by definition.
+
+    `named` matches the network names this run is known to have met.
     """
     out = []
     for ln in (text or "").splitlines():
-        ln = _QUOTED.sub("<redacted>", ln)
-        ln = _URL.sub("<url>", ln)
-        ln = _IPV4.sub("<ip>", ln)
-        ln = _MAC.sub("<mac>", ln)
-        ln = _PW_RECORD.sub("<redacted>", ln)
+        if named is not None:
+            ln = named.sub("<network>", ln)
+        ln = _JOINING.sub("Joining <network>…", ln)
+        ln = _clean(ln)
         if ln.strip():
             out.append(ln.rstrip())
     return out
@@ -705,6 +907,23 @@ def _probe_net_log(text: str) -> list[str]:
     return out
 
 
+def _known_networks(selected: str | None, lines: list[str]) -> re.Pattern | None:
+    """
+    Network names this run met: the one chosen, and any the wizard printed as
+    `ssid=` or `Joining X…`. Also as hex, which is how the wizard writes them.
+    Matched by value because our messages quote a name as `"X"`, and a name
+    holding a quote ends that early.
+    """
+    names = {selected or ""}
+    for ln in lines:
+        for rx in (_SSID_FIELD, _JOINING):
+            m = rx.search(ln)
+            if m:
+                names.add(m.group(1).strip().rstrip("…").strip('"'))
+    names |= {n.encode("utf-8", "replace").hex() for n in names if len(n) >= _MIN_NAME}
+    return _name_pattern(names)
+
+
 def build_provision_diagnostics(
     *,
     step: str,
@@ -731,13 +950,15 @@ def build_provision_diagnostics(
     The transcript is scrubbed line by line and is where a device's own words
     reach the file, so it gets the same treatment as everything else.
     """
+    lines = [ln for t in (transcript or []) for ln in str(t).splitlines()]
+    named = _known_networks(selected_ssid, lines + str(error).splitlines())
     out = {
         "format": 1,
         "kind": "provision_diagnostics",
         "generated": time.time(),
         "controller_version": controller_version,
         "step": " ".join(_scrub(str(step))) or "unknown",
-        "error": _scrub(str(error)),
+        "error": _scrub(str(error), named),
         "probes": {},
     }
 
@@ -759,7 +980,7 @@ def build_provision_diagnostics(
         elif name == "net_log":
             value = _probe_net_log(text)
         else:
-            value = _scrub(text)
+            value = _scrub(text, named)
         out["probes"][name] = value
 
     # Named so a reader can tell "the wizard did not ask" from "the device had
@@ -767,5 +988,6 @@ def build_provision_diagnostics(
     out["probes_missing"] = [n for n in _PROVISION_PROBES if n not in out["probes"]]
 
     if transcript:
-        out["transcript"] = [ln for t in transcript for ln in _scrub(str(t))]
+        out["transcript"] = [out_ln for ln in lines for out_ln in _scrub(ln, named)]
     return out
+

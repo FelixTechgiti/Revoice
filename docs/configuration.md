@@ -381,6 +381,16 @@ silent. That means the Echo waits to hear back from the controller first,
 one network round trip. Needs firmware that announces `wake_cue`; on older
 firmware the toggle is disabled and says so.
 
+### Follow-up listening time
+How long you have to start answering when Home Assistant asks you a question,
+from 1 to 15 seconds (default 5). It only covers the wait: once you start
+talking, you have up to 20 seconds. A longer time keeps the microphone open
+longer when nobody answers. The wake word and the action button always wait
+5 seconds.
+
+On older firmware the Echo always waits 5 seconds while it listens for the
+wake word itself, so the setting is disabled and says so.
+
 ### Sensitivity (Precise ↔ Eager)
 Die Vertrauensschwelle, die der Erkenner überschreiten muss.
 
@@ -846,12 +856,13 @@ Die Diagnose liegt im Reiter **Status** des Geräts (Feld
 „Bluetooth proxy"): Scannerzustand, gesehene Advertisements, Anzahl der Geräte
 in der Nähe und ob Home Assistant verbunden ist und empfängt.
 
-## 07 — Sendspin (Early Access)
+## 07 — Sendspin
 
 **Sendspin player** makes the Echo a [Sendspin](https://github.com/Sendspin/spec)
 player, so Music Assistant can put it in a group with other speakers and play
 to all of them in sync. Music Assistant connects to the Echo directly; the
-controller only turns the player on and shows its status.
+controller only turns the player on and shows its status. It needs Music
+Assistant 2.10.7 or later.
 
 To set it up:
 
@@ -938,7 +949,7 @@ that must never reach another controller:
 ```json
 {
   "endpoints": [
-    {"host": "10.20.40.110", "port": 8767, "tls_port": 8770},
+    {"host": "192.0.2.10", "port": 8767, "tls_port": 8770},
     {"host": "controller.example.internal", "port": 8767, "tls_port": 8770}
   ],
   "mdns": false

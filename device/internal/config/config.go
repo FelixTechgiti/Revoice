@@ -34,6 +34,13 @@ type Device struct {
 	// Wake word
 	OwwThreshold float64
 	OwwModel     string
+	// OwwModel2 / OwwThreshold2: a second wake word on the same Echo (#112),
+	// scored beside the first on shared features. Empty is one word.
+	OwwModel2     string
+	OwwThreshold2 float64
+	// OwwMinFrames is how many consecutive 80ms frames must clear the wake bar
+	// before on-device scoring reports a wake. 1 is the single-frame rule.
+	OwwMinFrames int
 	// BargeInEnabled / BargeInThreshold mirror the controller's barge-in
 	// settings. The device needs them for on-device scoring: while the speaker
 	// is streaming, the controller lowers its wake bar to BargeInThreshold
@@ -48,6 +55,9 @@ type Device struct {
 	// turn, so a privately listening Echo sends nothing; the button still
 	// works. Not stored: the controller pushes it on every connect.
 	WakeWordEnabled bool
+	// WakeClipUpload also sends the ~2 s before each wake, for finding out
+	// what set it off. Off unless this Echo's own setting turns it on.
+	WakeClipUpload bool
 	// DuckDb is how far MUSIC is attenuated while a voice turn plays over
 	// it, in dB (negative = quieter). Config rather than a constant because
 	// it is a taste parameter that needs iterating in a real room, the same
@@ -124,9 +134,10 @@ type Device struct {
 	// whole mic path (wake stream included) — defaults off until validated
 	// per deployment. AecDelayMs is the bulk write-to-ear latency the
 	// reference stream is shifted by; measured on hardware (2026-07-08)
-	// the right value is 0 — the mic side reads whole 160ms ALSA batches
-	// (see GetAudioStream), which eats most of the speaker's ≈340ms output
-	// buffering, and the filter tail absorbs the remainder. Values ≥100
+	// the right value is 0 — the mic side then read whole 160ms ALSA batches,
+	// which ate most of the speaker's ≈340ms output buffering, and the filter
+	// tail absorbed the remainder. Not re-measured since reads got shorter
+	// (#1238); it matters only on the software tap. Values ≥100
 	// made the echo arrive before its reference (non-causal → zero
 	// cancellation). AecTailMs is the adaptive filter length, which must
 	// cover residual delay error plus room reverb. Device clamps: delay
@@ -173,68 +184,6 @@ type Device struct {
 	// know. Empty falls back to one built from the serial.
 	SendspinName string
 
-	// Spotify Connect (internal/spotify) — librespot as a subprocess, the
-	// Echo appearing in the Spotify app as a speaker. Default OFF for the
-	// same reasons as Sendspin, plus one of its own: it needs a binary this
-	// firmware does not contain, so enabling it on a device without one is
-	// a control that cannot act.
-	SpotifyEnabled *bool
-	// SpotifyName is what the speaker is called in the Spotify app. Pushed
-	// by the controller, which knows the device's LABEL — the device knows
-	// only its serial, and "G090LF1180570SPJ" is not a speaker anybody
-	// picks out of a list.
-	SpotifyName string
-
-	// AirPlay (internal/airplay) — shairport-sync as a subprocess, the Echo
-	// appearing in the AirPlay list. Default OFF, and like Spotify it needs
-	// a binary this firmware does not contain.
-	AirplayEnabled *bool
-	// Airplay2Enabled selects the AIRPLAY 2 RECEIVER, which is a second
-	// binary at a second path rather than a different mode of the first.
-	//
-	// **It says which FILE to run, never what that file is.** The firmware
-	// still asks the binary whether it speaks AirPlay 2 (`DetectFlavour`) and
-	// starts the clock daemon off that answer, so the setting and the file
-	// cannot contradict each other — which is exactly what a key meaning
-	// "this device speaks AirPlay 2" could do, and why there is still no such
-	// key.
-	//
-	// Default OFF. AirPlay 2 has never been run on this hardware, and on
-	// FireOS it cannot work at all: every session binds two extra TCP ports
-	// the kernel picks at runtime, which no firewall rule can name.
-	//
-	// A pointer for AirplayVolumeControl's reason: false has to be
-	// distinguishable from absent, or the setting could never be turned off.
-	Airplay2Enabled *bool
-	// AirplayName is what the receiver is called in the AirPlay list, pushed
-	// by the controller for SpotifyName's reason.
-	AirplayName string
-	// AirplayVolumeControl lets the AirPlay slider move the DEVICE volume
-	// rather than being attenuated in software inside shairport-sync.
-	//
-	// **Default OFF, and it is a setting rather than a behaviour because the
-	// consequence belongs to the person who owns the room.** This device has
-	// ONE volume, shared with the assistant: a phone that drops AirPlay to
-	// 20% drops the next spoken answer to 20% as well. That is a defensible
-	// reading of "set the device volume" and it is what was asked for — but
-	// it is not something to discover after the fact, so it is chosen.
-	//
-	// A pointer for DuckDb's reason: false is a meaningful value, and with a
-	// plain bool a controller turning it off would be indistinguishable from
-	// one that never mentioned it.
-	AirplayVolumeControl *bool
-	// SpotifyVolumeControl is the same decision for Spotify Connect, and it
-	// is a separate key rather than one shared switch: the two endpoints are
-	// installed, enabled and used independently, and somebody who wants the
-	// phone's Spotify slider to own the room has said nothing about AirPlay.
-	//
-	// Default OFF at both ends, for the reason AirPlay's is: this device has
-	// ONE volume, shared with the assistant, so a slider dropped to 20%%
-	// drops the next spoken answer to 20%% as well. Defensible, asked for,
-	// and not something to meet for the first time when the assistant
-	// whispers.
-	SpotifyVolumeControl *bool
-
 	// ListeningAnim carries the controller's current listening-ring
 	// animation spec, raw JSON in the led_anim shape, so the device can
 	// light it locally at its OWN wake crossing (#263) instead of waiting
@@ -276,6 +225,7 @@ func (d *Device) loadDefaults() {
 	d.StartupVolume = envInt("STARTUP_VOLUME", 85)
 	d.VolumeButtonSound = envBool("VOLUME_BUTTON_SOUND", true)
 	d.OwwThreshold = envFloat("OWW_THRESHOLD", 0.5)
+	d.OwwMinFrames = envInt("OWW_MIN_FRAMES", 1)
 	d.OwwModel = envStr("OWW_MODEL", "hey_jarvis_v0.1")
 	d.OwwOnDevice = normaliseOnDevice(envStr("OWW_ON_DEVICE", OnDeviceOff))
 	d.BargeInThreshold = envFloat("BARGE_IN_THRESHOLD", 0.05)
@@ -305,22 +255,8 @@ func (d *Device) loadDefaults() {
 	d.AecRefSource = normaliseAecRef(envStr("EM_AEC_HW_REF", AecRefAuto))
 	bleProxyEnabled := envBool("BLE_PROXY_ENABLED", false)
 	d.BleProxyEnabled = &bleProxyEnabled
-	sendspinEnabled := envBool("SENDSPIN_ENABLED", false)
-	d.SendspinEnabled = &sendspinEnabled
-	sendspinUnpaired := false
-	d.SendspinUnpaired = &sendspinUnpaired
-	spotifyEnabled := envBool("SPOTIFY_ENABLED", false)
-	d.SpotifyEnabled = &spotifyEnabled
-	d.SpotifyName = envStr("SPOTIFY_NAME", "")
-	airplayEnabled := envBool("AIRPLAY_ENABLED", false)
-	d.AirplayEnabled = &airplayEnabled
-	airplay2Enabled := envBool("AIRPLAY2_ENABLED", false)
-	d.Airplay2Enabled = &airplay2Enabled
-	d.AirplayName = envStr("AIRPLAY_NAME", "")
-	airplayVolumeControl := envBool("AIRPLAY_VOLUME_CONTROL", false)
-	d.AirplayVolumeControl = &airplayVolumeControl
-	spotifyVolumeControl := envBool("SPOTIFY_VOLUME_CONTROL", false)
-	d.SpotifyVolumeControl = &spotifyVolumeControl
+	sendspinEnabled, sendspinUnpaired := false, false
+	d.SendspinEnabled, d.SendspinUnpaired = &sendspinEnabled, &sendspinUnpaired
 	d.Output = outchain.DefaultParams()
 }
 
@@ -348,8 +284,18 @@ func (d *Device) Apply(msg ConfigMessage) {
 	if msg.OwwThreshold > 0 {
 		d.OwwThreshold = msg.OwwThreshold
 	}
+	if msg.OwwMinFrames > 0 {
+		d.OwwMinFrames = msg.OwwMinFrames
+	}
 	if msg.OwwModel != "" {
 		d.OwwModel = msg.OwwModel
+	}
+	// A pointer: "" is meaningful, it takes the Echo back to one word.
+	if msg.OwwModel2 != nil {
+		d.OwwModel2 = *msg.OwwModel2
+	}
+	if msg.OwwThreshold2 > 0 {
+		d.OwwThreshold2 = msg.OwwThreshold2
 	}
 	if msg.OwwOnDevice != "" {
 		d.OwwOnDevice = normaliseOnDevice(msg.OwwOnDevice)
@@ -359,6 +305,9 @@ func (d *Device) Apply(msg ConfigMessage) {
 	}
 	if msg.WakeWordEnabled != nil {
 		d.WakeWordEnabled = *msg.WakeWordEnabled
+	}
+	if msg.WakeClipUpload != nil {
+		d.WakeClipUpload = *msg.WakeClipUpload
 	}
 	if msg.BargeInThreshold > 0 {
 		d.BargeInThreshold = msg.BargeInThreshold
@@ -422,30 +371,6 @@ func (d *Device) Apply(msg ConfigMessage) {
 	}
 	if msg.BleProxyEnabled != nil {
 		d.BleProxyEnabled = msg.BleProxyEnabled
-	}
-	if msg.SendspinEnabled != nil {
-		d.SendspinEnabled = msg.SendspinEnabled
-	}
-	if msg.SpotifyEnabled != nil {
-		d.SpotifyEnabled = msg.SpotifyEnabled
-	}
-	if msg.SpotifyName != "" {
-		d.SpotifyName = msg.SpotifyName
-	}
-	if msg.Airplay2Enabled != nil {
-		d.Airplay2Enabled = msg.Airplay2Enabled
-	}
-	if msg.AirplayEnabled != nil {
-		d.AirplayEnabled = msg.AirplayEnabled
-	}
-	if msg.AirplayName != "" {
-		d.AirplayName = msg.AirplayName
-	}
-	if msg.AirplayVolumeControl != nil {
-		d.AirplayVolumeControl = msg.AirplayVolumeControl
-	}
-	if msg.SpotifyVolumeControl != nil {
-		d.SpotifyVolumeControl = msg.SpotifyVolumeControl
 	}
 	if msg.BleProxyConnections != nil {
 		d.BleProxyConnections = msg.BleProxyConnections
@@ -545,22 +470,16 @@ func applyOutput(p *outchain.Params, msg ConfigMessage) {
 		p.GuardEnabled = *msg.BassGuardEnabled
 	}
 	if msg.BassGuardDb != nil {
-		p.GuardDB = *msg.BassGuardDb
+		p.GuardDb = *msg.BassGuardDb
 	}
 	if msg.LimiterEnabled != nil {
 		p.LimiterEnabled = *msg.LimiterEnabled
 	}
 	if msg.LimiterThreshold != nil {
-		p.LimiterThresholdDB = *msg.LimiterThreshold
+		p.LimiterThresholdDb = *msg.LimiterThreshold
 	}
 	if msg.LimiterRelease != nil {
-		p.LimiterReleaseMS = *msg.LimiterRelease
-	}
-	// Policy rather than audio — the speaker resolves it against the plug
-	// position (outchain.Params.ForJack), which is not the controller's to
-	// know. Merged here because it arrives on the same push.
-	if msg.BassGuardJackBypass != nil {
-		p.GuardBypassOnJack = *msg.BassGuardJackBypass
+		p.LimiterReleaseMs = *msg.LimiterRelease
 	}
 }
 
@@ -587,6 +506,8 @@ func (d *Device) Snapshot() ConfigMessage {
 	// mutex-guarded struct.
 	bargeInEnabled := d.BargeInEnabled
 	wakeWordEnabled := d.WakeWordEnabled
+	wakeClipUpload := d.WakeClipUpload
+	owwModel2 := d.OwwModel2
 	agcEnabled := true
 	if d.AgcEnabled != nil {
 		agcEnabled = *d.AgcEnabled
@@ -603,52 +524,26 @@ func (d *Device) Snapshot() ConfigMessage {
 	if d.BleProxyEnabled != nil {
 		bleProxyEnabled = *d.BleProxyEnabled
 	}
-	sendspinEnabled := false
-	if d.SendspinEnabled != nil {
-		sendspinEnabled = *d.SendspinEnabled
-	}
-	sendspinUnpaired := d.SendspinUnpaired != nil && *d.SendspinUnpaired
 	bleProxyConnections := d.BleProxyConnections != nil && *d.BleProxyConnections
 	volumeButtonSound := d.VolumeButtonSound
+	sendspinEnabled := d.SendspinEnabled != nil && *d.SendspinEnabled
+	sendspinUnpaired := d.SendspinUnpaired != nil && *d.SendspinUnpaired
 	remoteVolumeArc := d.RemoteVolumeArc
-	spotifyEnabled := false
-	if d.SpotifyEnabled != nil {
-		spotifyEnabled = *d.SpotifyEnabled
-	}
-	airplay2Enabled := false
-	if d.Airplay2Enabled != nil {
-		airplay2Enabled = *d.Airplay2Enabled
-	}
-	airplayEnabled := false
-	if d.AirplayEnabled != nil {
-		airplayEnabled = *d.AirplayEnabled
-	}
-	// Copied to a local for beamformingEnabled's reason — never point into
-	// the mutex-guarded struct — and nil is preserved rather than flattened
-	// to false: the controller sends this on every push, so nil only means
-	// a device that has never been configured, and the two are the same
-	// answer here only by luck.
-	var airplayVolumeControl *bool
-	if d.AirplayVolumeControl != nil {
-		v := *d.AirplayVolumeControl
-		airplayVolumeControl = &v
-	}
-	var spotifyVolumeControl *bool
-	if d.SpotifyVolumeControl != nil {
-		v := *d.SpotifyVolumeControl
-		spotifyVolumeControl = &v
-	}
 	return ConfigMessage{
 		VadThreshold:        d.VadThreshold,
 		VadSpeechMs:         d.VadSpeechMs,
 		VadSilenceMs:        d.VadSilenceMs,
 		OwwThreshold:        d.OwwThreshold,
+		OwwMinFrames:        d.OwwMinFrames,
 		OwwModel:            d.OwwModel,
+		OwwModel2:           &owwModel2,
+		OwwThreshold2:       d.OwwThreshold2,
 		OwwOnDevice:         d.OwwOnDevice,
 		BargeInEnabled:      &bargeInEnabled,
 		BargeInThreshold:    d.BargeInThreshold,
 		ResponseLevel:       d.ResponseLevel,
 		WakeWordEnabled:     &wakeWordEnabled,
+		WakeClipUpload:      &wakeClipUpload,
 		StartupVolume:       d.StartupVolume,
 		VolumeButtonSound:   &volumeButtonSound,
 		AdcDigitalGain:      &adcDigitalGain,
@@ -668,18 +563,7 @@ func (d *Device) Snapshot() ConfigMessage {
 		SendspinUnpaired:    &sendspinUnpaired,
 		SendspinName:        d.SendspinName,
 		RemoteVolumeArc:     &remoteVolumeArc,
-		SpotifyEnabled:      &spotifyEnabled,
-		SpotifyName:         d.SpotifyName,
-		AirplayEnabled:      &airplayEnabled,
-		Airplay2Enabled:     &airplay2Enabled,
-		AirplayName:         d.AirplayName,
-		// Absent here for the whole life of the feature, which is why it
-		// never worked on any device: Apply stored it, Snapshot dropped it,
-		// and airplayVolume() therefore read nil and returned no handler.
-		// See the Snapshot guard in config_snapshot_test.go.
-		AirplayVolumeControl: airplayVolumeControl,
-		SpotifyVolumeControl: spotifyVolumeControl,
-		ListeningAnim:        d.ListeningAnim,
+		ListeningAnim:       d.ListeningAnim,
 	}
 }
 
@@ -701,7 +585,10 @@ type ConfigMessage struct {
 	VadSpeechMs    int     `json:"vadSpeechMs,omitempty"`
 	VadSilenceMs   int     `json:"vadSilenceMs,omitempty"`
 	OwwThreshold   float64 `json:"owwThreshold,omitempty"`
+	OwwMinFrames   int     `json:"owwMinFrames,omitempty"`
 	OwwModel       string  `json:"owwModel,omitempty"`
+	OwwModel2      *string `json:"owwModel2,omitempty"`
+	OwwThreshold2  float64 `json:"owwThreshold2,omitempty"`
 	OwwOnDevice    string  `json:"owwOnDevice,omitempty"`
 	// ConsolePassword is the hashed record emOS's init checks before handing
 	// over a shell on the USB serial console. A POINTER, and it has to be: an
@@ -726,40 +613,37 @@ type ConfigMessage struct {
 	//
 	// Written to disk for init like the password above, and ignored on
 	// FireOS, which uses adbd.
-	// A pointer like every other bool here: false is the DEFAULT and the
-	// meaningful value to be able to send back, so `omitempty` on a plain
-	// bool would make turning it off indistinguishable from not sending it.
-	BassGuardJackBypass *bool  `json:"bassGuardJackBypass,omitempty"`
-	SendspinEnabled     *bool  `json:"sendspinEnabled,omitempty"`
-	SpotifyEnabled      *bool  `json:"spotifyEnabled,omitempty"`
-	SpotifyName         string `json:"spotifyName,omitempty"`
-	AirplayEnabled      *bool  `json:"airplayEnabled,omitempty"`
-	Airplay2Enabled     *bool  `json:"airplay2Enabled,omitempty"`
-	AirplayName         string `json:"airplayName,omitempty"`
-	// Pointer, no omitempty: false is a meaningful value here and a plain
-	// bool would make "turn it off" indistinguishable from "not mentioned".
-	AirplayVolumeControl *bool    `json:"airplayVolumeControl"`
-	SpotifyVolumeControl *bool    `json:"spotifyVolumeControl"`
-	ConsoleTimeoutMin    *int     `json:"consoleTimeoutMin,omitempty"`
-	BargeInEnabled       *bool    `json:"bargeInEnabled,omitempty"`
-	BargeInThreshold     float64  `json:"bargeInThreshold,omitempty"`
-	DuckDb               *float64 `json:"duckDb,omitempty"`
-	BeamAngle            *float64 `json:"beamAngle,omitempty"`
-	BeamformingEnabled   *bool    `json:"beamformingEnabled,omitempty"`
-	HasBeamforming       bool     `json:"hasBeamforming,omitempty"`
-	AgcEnabled           *bool    `json:"agcEnabled,omitempty"`
-	AecEnabled           *bool    `json:"aecEnabled,omitempty"`
-	AecDelayMs           *int     `json:"aecDelayMs,omitempty"`
-	AecTailMs            int      `json:"aecTailMs,omitempty"`
-	AecRefSource         string   `json:"aecRefSource,omitempty"`
-	BleProxyEnabled      *bool    `json:"bleProxyEnabled,omitempty"`
+	ConsoleTimeoutMin *int `json:"consoleTimeoutMin,omitempty"`
+	// SSHEnabled and SSHAuthorizedKeys turn on emOS's SSH server for this
+	// Echo and say who may log in (Ed25519 public keys, authorized_keys
+	// form). POINTERS for ConsolePassword's reason: false and "" are the
+	// settings that matter. Written to disk for init (WriteSSHEnabled,
+	// WriteSSHKeys), never acted on here, because SSH must work when the
+	// firmware does not. Ignored on FireOS.
+	SSHEnabled        *bool   `json:"sshEnabled,omitempty"`
+	SSHAuthorizedKeys *string `json:"sshAuthorizedKeys,omitempty"`
+	BargeInEnabled    *bool   `json:"bargeInEnabled,omitempty"`
 	// A pointer because false ("No wake word") is the value that matters.
-	WakeWordEnabled     *bool  `json:"wakeWordEnabled,omitempty"`
-	ResponseLevel       string `json:"responseLevel,omitempty"`
-	WakeMic             *int   `json:"wakeMic,omitempty"`
-	BleProxyConnections *bool  `json:"bleProxyConnections,omitempty"`
-	SendspinUnpaired    *bool  `json:"sendspinUnpaired,omitempty"`
-	SendspinName        string `json:"sendspinName,omitempty"`
+	WakeWordEnabled *bool `json:"wakeWordEnabled,omitempty"`
+	// A pointer because false must turn it off again.
+	WakeClipUpload      *bool    `json:"wakeClipUpload,omitempty"`
+	BargeInThreshold    float64  `json:"bargeInThreshold,omitempty"`
+	DuckDb              *float64 `json:"duckDb,omitempty"`
+	ResponseLevel       string   `json:"responseLevel,omitempty"`
+	BeamAngle           *float64 `json:"beamAngle,omitempty"`
+	BeamformingEnabled  *bool    `json:"beamformingEnabled,omitempty"`
+	HasBeamforming      bool     `json:"hasBeamforming,omitempty"`
+	WakeMic             *int     `json:"wakeMic,omitempty"`
+	AgcEnabled          *bool    `json:"agcEnabled,omitempty"`
+	AecEnabled          *bool    `json:"aecEnabled,omitempty"`
+	AecDelayMs          *int     `json:"aecDelayMs,omitempty"`
+	AecTailMs           int      `json:"aecTailMs,omitempty"`
+	AecRefSource        string   `json:"aecRefSource,omitempty"`
+	BleProxyEnabled     *bool    `json:"bleProxyEnabled,omitempty"`
+	BleProxyConnections *bool    `json:"bleProxyConnections,omitempty"`
+	SendspinEnabled     *bool    `json:"sendspinEnabled,omitempty"`
+	SendspinUnpaired    *bool    `json:"sendspinUnpaired,omitempty"`
+	SendspinName        string   `json:"sendspinName,omitempty"`
 	// WakeSound: a pointer so "off" is distinguishable from absent.
 	WakeSound      *bool  `json:"wakeSound,omitempty"`
 	WakeSoundLevel string `json:"wakeSoundLevel,omitempty"`

@@ -959,6 +959,14 @@ function wwHead(w, r) {
         <span class="ic ${done[id] ? 'ok' : ''}" aria-hidden="true">${done[id] ? '✓' : i + 1}</span>${label}</a></li>`).join('')}</ol>`;
 }
 
+/* How many of the person's own clips are on disk, and nothing when there are
+   none. Uploads share the two positive directories with the TTS sets, and the
+   `real_` prefix is the only thing telling them apart. */
+function recCount(w) {
+  const n = w.recordings || 0;
+  return n ? `<p class="hint">${n0(n)} recording${n === 1 ? '' : 's'} stored.</p>` : '';
+}
+
 function pageTrain(w) {
   const mine = jobFor(w.name) && state.job.kind === 'build';
   const p = mine ? w.progress : null;
@@ -1082,6 +1090,7 @@ function pageImprove(w) {
           <p>The biggest improvement. Have each person say the phrase 5 to 10 times into a phone, then add the files.</p>
           <div class="row"><span class="em-pill filebtn ${busy() ? 'is-disabled' : ''}"><input type="file" accept="audio/*" multiple
             data-act="addrec" aria-label="Add recordings" ${dis}>Add recordings…</span></div>
+          ${recCount(w)}
         </section>
         <section class="card" aria-labelledby="c-acc">
           <h3 id="c-acc">Add voices with your accent</h3>
@@ -1131,7 +1140,11 @@ function pageUse(w) {
         ${step('3', '', 'Click <b>+ Custom model</b> and choose the file you downloaded.')}
         ${step('4', '', `Select it, then say “${esc(w.phrases[w.phrases.length - 1])}” to an Echo.`,
           'If it misses you, go to Improve, add recordings, retrain, and upload the new file the same way.')}
-      </ol>`,
+      </ol>
+      ${w.tflite_built ? `<h3>Other assistants</h3>
+      <p class="hint">For an assistant that loads openWakeWord models as TFLite, such as Linux Voice Assistant: download both files and put them together in its custom openWakeWord folder.</p>
+      <div class="row"><a class="em-pill" href="/api/models/${enc(w.name)}.tflite" download>Download ${esc(w.name)}.tflite</a>
+        <a class="em-pill" href="/api/models/${enc(w.name)}.json" download>Download ${esc(w.name)}.json</a></div>` : ''}`,
     foot: `<a class="em-pill" href="${href('w', w.name, 'try')}">Back</a><span class="sp"></span>`});
 }
 
