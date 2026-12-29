@@ -22,7 +22,7 @@ import em_oww_models
 import em_oww_sync
 import em_state
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 def register(app: web.Application) -> None:

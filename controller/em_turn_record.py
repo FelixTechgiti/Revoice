@@ -18,7 +18,7 @@ from typing import Optional
 import em_db as db
 import em_recordings
 
-log = logging.getLogger("echomuse.esphome")
+log = logging.getLogger("revoice.esphome")
 
 # ── Per-turn trace ─────────────────────────────────────────────────────────────
 # Collects timestamps and key metrics through a voice turn and emits a single

@@ -18,7 +18,7 @@ import em_device_view
 import em_device
 import em_linkauth
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 # Enforcing posture: reject device connections that are not TLS + a valid

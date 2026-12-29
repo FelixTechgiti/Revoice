@@ -36,7 +36,7 @@ import em_state
 import em_wake_clip
 import em_wifi
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 def register(app: web.Application) -> None:

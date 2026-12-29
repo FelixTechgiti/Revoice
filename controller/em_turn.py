@@ -22,7 +22,7 @@ import em_scenes
 import em_state
 import em_wakeword
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 # Bound on waiting for a barge's claim (hold 250ms, wakeArbitrationMs up to

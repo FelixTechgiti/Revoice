@@ -175,9 +175,18 @@ MEDIA_PLAYER_KEY = 1
 # Append only.
 EVENT_KEY        = 2   # action-button hold, as an HA event entity
 AMBIENT_LUX_KEY  = 3   # TSL2540 ambient light, as an HA sensor
-MIC_MUTED_KEY    = 4   # the mic mute button, as a read-only binary sensor (#438)
-CPU_TEMP_KEY     = 5   # the CPU thermal zone (cpuTempC), as an HA sensor
-MAX_TEMP_KEY     = 6   # the hottest thermal zone now (maxTempC), as an HA sensor
+LIGHT_KEY        = 4   # the LED ring's RESTING colour, as an HA light
+MUTE_SWITCH_KEY  = 5   # microphone mute — closes only, never opens
+AUDIO_STATE_KEY  = 6   # is this Echo audible right now (em_audiostate)
+AUDIO_SOURCE_KEY = 7   # ...and what is making the sound
+MIC_MUTED_KEY    = 8   # the mic mute button, as a read-only binary sensor (#438)
+# 9 and 10 came with the upstream sync of 2026-12-29, where they were 5 and
+# 6 — numbers 4 to 8 are already in fielded Home Assistant registries here,
+# and "append only" is about what a key MEANS to somebody's HA rather than
+# about the order the lines were written in. Taking upstream's numbering
+# would have renamed five entities on every installed fleet.
+CPU_TEMP_KEY     = 9   # the CPU thermal zone (cpuTempC), as an HA sensor
+MAX_TEMP_KEY     = 10  # the hottest thermal zone now (maxTempC), as an HA sensor
 
 # Press types the event entity advertises. double/triple were parked because
 # detecting them means delaying the single press by the multi-tap window to
@@ -703,6 +712,35 @@ class RevoiceSatellite(SatelliteServerProtocol):
                         entity_category=api_pb2.ENTITY_CATEGORY_DIAGNOSTIC,
                         disabled_by_default=True,
                     )
+            # The LED ring, as a light HA can set. What the entity owns is
+            # the ring's RESTING colour — see em_ring_light: listening,
+            # thinking, speaking, mute and the outcome cues all outrank it,
+            # and turn end restores it rather than clearing the ring.
+            #
+            # Gated on `leds` for this file's standing reason: an entity
+            # whose commands can never do anything is worse than no entity,
+            # because someone builds an automation on it and it silently
+            # never works.
+            if self._leds_capable:
+                yield api_pb2.ListEntitiesLightResponse(
+                    object_id="ring",
+                    key=LIGHT_KEY,
+                    name="Ring",
+                    supported_color_modes=[api_pb2.COLOR_MODE_RGB],
+                    icon="mdi:circle-outline",
+                    # Notifications, offered as HA light effects — a
+                    # `light.turn_on` with `effect:` is one line in an
+                    # automation and needs no second entity.
+                    #
+                    # Only where the firmware animates locally: these are
+                    # `led_anim` specs the DEVICE renders on its own ticker.
+                    # Advertising them to firmware that cannot run one would
+                    # put a dropdown in front of someone whose selection
+                    # silently does nothing, which is the failure this file
+                    # gates every other optional entity to avoid.
+                    effects=(list(em_ring_light.EFFECTS)
+                             if self._device_has("led_anim") else []),
+                )
             # Microphone mute, as a switch that only closes.
             #
             # Turning it ON mutes the device. Turning it OFF does NOT unmute
@@ -3321,6 +3359,60 @@ def update_temperatures(device_id: str, cpu_c, max_c) -> None:
             state=float(celsius) if celsius is not None else 0.0,
             missing_state=celsius is None,
         ))
+
+
+def update_device_audio_state(device_id: str, active: bool, source: str) -> None:
+    """
+    Called by em_device.refresh_audio_state whenever the aggregated audio
+    state changes.
+
+    Stored on the server whether or not HA is attached: the entity state has
+    to survive a reconnect, and the alternative is a satellite that comes back
+    reporting silence over audible music until the next transition.
+
+    Best-effort on the push itself, like every other proactive state here —
+    HA re-reads at SubscribeStates.
+    """
+    server = _servers.get(device_id)
+    if server is None:
+        return
+    server.audio_active = bool(active)
+    server.audio_source = source or em_audiostate.SOURCE_NONE
+    satellite = server.get_satellite()
+    if satellite is None or not satellite._audio_state_capable:
+        return
+    try:
+        for m in satellite._audio_state_msgs():
+            satellite._send_one(m)
+    except Exception as e:
+        log.debug(f"[{device_id}] audio state push failed: {e}")
+
+
+def update_device_ring(device_id: str, idle_ring: str, brightness: int,
+                       idle_effect: str = em_ring_light.EFFECT_NONE) -> None:
+    """
+    Called by em_controller when the ring's resting colour is (re)loaded from
+    the device row — on connect, and on any config save.
+
+    Seeds the server so HA's light entity reads the stored value rather than
+    the default, and pushes it if HA is already connected. Without the push,
+    a controller restart would leave the entity showing white-and-off until
+    HA next reconnected, while the ring itself was lit correctly — the class
+    of drift `_media_state_msg` exists to avoid on the media player.
+    """
+    server = _servers.get(device_id)
+    if server is None:
+        return
+    server.idle_ring            = idle_ring
+    server.idle_ring_brightness = brightness
+    server.idle_effect          = idle_effect
+    satellite = server.get_satellite()
+    if satellite is None or not satellite._leds_capable:
+        return
+    try:
+        satellite._send_one(satellite._light_state_msg())
+    except Exception as e:
+        log.debug(f"[esphome.{device_id[-8:]}] ring state push failed: {e}")
 
 
 def get_mic_muted_and_wake_word(device_id: str) -> tuple[bool, bool]:

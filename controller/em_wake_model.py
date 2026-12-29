@@ -14,7 +14,7 @@ import em_device
 import em_oww_models
 import em_state
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 def reset_model(model) -> "asyncio.Future":

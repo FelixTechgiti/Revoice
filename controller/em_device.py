@@ -40,7 +40,7 @@ import em_wake_samples
 import em_wakelevel
 import em_wire
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 # A sample at or above this counts as an excursion. 200ms is well clear of a

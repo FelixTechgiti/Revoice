@@ -20,7 +20,7 @@ import struct
 import em_listen
 import em_wire
 
-log = logging.getLogger("echomuse.opus")
+log = logging.getLogger("revoice.opus")
 
 FEATURE = "opus_turns"
 FRAME_TYPE = 0x09

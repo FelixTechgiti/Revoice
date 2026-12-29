@@ -27,7 +27,7 @@ import em_shell
 import em_state
 import em_tasks
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 # How long a device is left alone after a connect-time reconcile. Devices on

@@ -27,7 +27,7 @@ import em_volume
 import em_wake_claim
 import em_wakeword
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 async def on_ambient_light(device: em_device.Device, msg: dict) -> None:

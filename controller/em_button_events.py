@@ -18,7 +18,7 @@ import em_leds
 import em_tasks
 import em_turn
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 async def handle_button_event(device: em_device.Device, event: dict):

@@ -9,10 +9,11 @@ import asyncio
 import logging
 
 import em_device
+import em_ring_light
 import em_scenes
 import em_tasks
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 # The ring's size has one definition, em_scenes' (the frames it builds).
@@ -37,6 +38,56 @@ async def leds_off(device: em_device.Device):
         await device.set_leds(_make_leds(0, 0, 0))
 
 
+async def leds_idle(device: em_device.Device):
+    """
+    Return the ring to REST — dark or the idle scene, unless Home Assistant's
+    light entity has been given a colour or an effect to rest at
+    (`em_ring_light`).
+
+    Every path that used to mean "clear the ring" means this instead. The
+    ring is not a lamp: listening, thinking, speaking, mute and the outcome
+    cues all outrank the light, so what the entity owns is only what is shown
+    when none of them is claiming it.
+
+    A raw `leds` frame rather than an `led_anim` for a SOLID rest, on purpose
+    and on both firmwares: it is a static colour with nothing to animate, and
+    a frame supersedes a running animation spec on the device's own
+    generation counter, so this is also what stops a retired cue leaving the
+    ring dark.
+
+    When Home Assistant has selected a persistent effect (#66) the rest is an
+    ANIMATION instead, and this is the one place that restarts it — which is
+    the whole cost of that feature. Every path that returns the ring to rest
+    comes through here, so an effect survives a turn, a mute cue, the volume
+    arc and an OTA without any of them knowing about it. Getting this wrong
+    means the effect stops the first time somebody speaks to the Echo and
+    never comes back.
+
+    A device that cannot animate falls back to the solid colour rather than
+    to nothing: `led_anim` is a capability, and an unannounced anim would be
+    ignored silently, leaving a ring the user believes is running an effect
+    and that is simply dark. With nothing set at all it falls through to
+    leds_off, which is where the ledFestive idle scene lives — the light
+    outranks that scene only when somebody has actually chosen a colour.
+    """
+    anim = em_ring_light.resting_anim(
+        getattr(device, "idle_effect", em_ring_light.EFFECT_NONE),
+        getattr(device, "idle_ring", em_ring_light.DEFAULT_COLOR),
+        getattr(device, "idle_ring_brightness", 0),
+    )
+    if anim is not None and device.led_anim_capable:
+        await device.send_led_anim(anim)
+        return
+    rgb = em_ring_light.painted_rgb(
+        getattr(device, "idle_ring", em_ring_light.DEFAULT_COLOR),
+        getattr(device, "idle_ring_brightness", 0),
+    )
+    if rgb is None:
+        await leds_off(device)
+        return
+    await device.set_leds(_make_leds(*rgb))
+
+
 async def ring_on_connect(device: em_device.Device):
     # #263: hand the device its current listening animation so a wake it
     # detected ITSELF can light the ring immediately, instead of waiting
@@ -51,7 +102,7 @@ async def ring_on_connect(device: em_device.Device):
     # The idle look (ledFestive) is the resting ring, so a fresh
     # connection paints it; dark needs nothing.
     if device.led_scene.get("idle_anim") and not device.is_busy():
-        await leds_off(device)
+        await leds_idle(device)
 
 
 async def _idle_after(device: em_device.Device, seconds: float):
@@ -60,7 +111,7 @@ async def _idle_after(device: em_device.Device, seconds: float):
     # playback) has the ring by then.
     await asyncio.sleep(seconds)
     if device.led_scene.get("idle_anim") and not device.is_busy():
-        await leds_off(device)
+        await leds_idle(device)
 
 
 # Turn outcomes that get a distinguishing ring cue at turn end. Everything
@@ -135,7 +186,7 @@ async def leds_turn_end(device: em_device.Device):
                 em_tasks.spawn(_idle_after(device, anim.get("ttlSec", 1) + IDLE_REPAINT_PAD_S),
                                name=f"idle-ring-{device.device_id}")
             return
-    await leds_off(device)
+    await leds_idle(device)
 
 
 async def leds_listening(device: em_device.Device):
@@ -160,7 +211,7 @@ async def leds_spin_green(device: em_device.Device, stop_event: asyncio.Event):
         except asyncio.CancelledError:
             pass
         finally:
-            await leds_off(device)
+            await leds_idle(device)
         return
     spin_frame = device.led_scene["spin_frame"]
     pos = 0
@@ -172,4 +223,4 @@ async def leds_spin_green(device: em_device.Device, stop_event: asyncio.Event):
     except asyncio.CancelledError:
         pass
     finally:
-        await leds_off(device)
+        await leds_idle(device)

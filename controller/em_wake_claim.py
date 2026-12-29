@@ -18,7 +18,7 @@ import em_listen
 import em_state
 import em_wakelevel
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 def _arbitration_slack() -> float:

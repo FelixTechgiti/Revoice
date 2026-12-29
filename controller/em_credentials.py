@@ -19,7 +19,7 @@ import em_pki
 import em_shell
 import em_state
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 # Canonical on-device credential paths — coupled with

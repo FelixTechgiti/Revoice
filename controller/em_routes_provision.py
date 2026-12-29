@@ -33,7 +33,7 @@ import em_releases
 import em_support
 from version import VERSION as CONTROLLER_VERSION
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 def register(app: web.Application) -> None:

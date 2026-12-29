@@ -29,7 +29,7 @@ import em_shell
 import em_state
 import em_wake_bar
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 async def device_state(live) -> dict:
     """

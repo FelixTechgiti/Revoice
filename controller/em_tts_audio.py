@@ -16,7 +16,7 @@ from typing import AsyncIterator
 
 import em_wav
 
-log = logging.getLogger("echomuse.esphome")
+log = logging.getLogger("revoice.esphome")
 
 # The rate the device plays: TTS is asked for, and decoded to, exactly this.
 WIRE_RATE = 48000

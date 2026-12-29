@@ -17,7 +17,7 @@ import em_db as db
 import em_device_view
 import em_events
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 def register(app: web.Application) -> None:

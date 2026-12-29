@@ -26,7 +26,7 @@ import em_tasks
 import em_turn
 import em_wake_claim
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 async def await_listen_report(device: em_device.Device) -> None:
@@ -165,7 +165,7 @@ async def _private_wake_turn(device: em_device.Device, ev: dict) -> None:
         else:
             # The Echo lit its own listening ring at the crossing; nothing on
             # a ceding path darkens it otherwise.
-            await em_leds.leds_off(device)
+            await em_leds.leds_idle(device)
             log.info(f"[{device.device_id}] Wake ceded to {won_by} "
                      f"(arbitration; score={score:.3f})")
             em_dbwriter.submit(db.log_device, device.device_id, "info", "controller",
@@ -176,7 +176,7 @@ async def _private_wake_turn(device: em_device.Device, ev: dict) -> None:
         # Closed on the Echo (listen_end) while the claim was being held. Same
         # as a wake that arrives already closed: a turn on it hears nothing.
         device.last_wake = None
-        await em_leds.leds_off(device)
+        await em_leds.leds_idle(device)
         log.info(f"[{device.device_id}] wake for session {session} dropped — "
                  f"the Echo closed it during arbitration")
         return

@@ -27,7 +27,7 @@ from version import VERSION as CONTROLLER_VERSION
 from version import compare as _compare_versions
 import version
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 def register(app: web.Application) -> None:

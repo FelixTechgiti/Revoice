@@ -16,7 +16,7 @@ import em_shell
 import em_shellplane
 import em_state
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 def register(app: web.Application) -> None:

@@ -22,7 +22,7 @@ import em_state
 import em_timers
 import em_wire
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 async def start_timer_alarm(device: em_device.Device) -> None:
@@ -167,7 +167,7 @@ async def dismiss_by_speech(device: em_device.Device) -> None:
     # Dark everywhere: stopped, that is the confirmation; resuming, each ring
     # repaints its own pulse with its next burst.
     for d in lit.values():
-        await em_leds.leds_off(d)
+        await em_leds.leds_idle(d)
 
 
 _alarm_pcm_cache: "bytes | None" = None
@@ -326,4 +326,4 @@ async def _ring_timer_alarm(device: em_device.Device) -> None:
         # left it routed — the same defensive restart the turn path ends with.
         await device.mic_start()
         await em_player.resume_interrupted(device.device_id)
-        await em_leds.leds_off(device)
+        await em_leds.leds_idle(device)

@@ -29,21 +29,24 @@ import _sources
 
 # Reachable with no session, each for a reason that has to survive being read
 # out loud.
+# A dict rather than a set, because the reason is the point: an exemption
+# nobody can read out loud is how the six undecorated routes above survived.
+# test_every_public_exemption_carries_a_reason holds each to one.
 PUBLIC = {
-    "_serve_spa",           # the login page itself
-    "_serve_dashboard",     # a static shell; every call it makes is authed
-    "_redirect_root",
-    "_get_setup_state",     # the login page asks whether first-run is pending
-    "_post_setup",          # gated by the one-time bootstrap token
-    "_post_login",
-    "_post_ingress_login",  # gated by em_ingressauth.decide
-    "_post_logout",         # a no-op without a session
+    "_serve_spa":          "the login page itself",
+    "_serve_dashboard":    "a static shell; every call it makes is authed",
+    "_redirect_root":      "a redirect to the login page, which is public",
+    "_get_setup_state":    "the login page asks whether first-run is pending",
+    "_post_setup":         "gated by the one-time bootstrap token",
+    "_post_login":         "how a session is obtained, so it cannot need one",
+    "_post_ingress_login": "gated by em_ingressauth.decide",
+    "_post_logout":        "a no-op without a session",
     # OpenID Connect sign-in — how a session is obtained, so it cannot
     # require one. tests/test_oidc_routes.py pins what each hop refuses.
-    "_get_oidc_config",     # label and flags for the login page; no secrets
-    "_get_oidc_login",      # 302 to the provider, sets the flow cookie
-    "_get_oidc_callback",   # needs the flow cookie AND the matching state
-    "_post_oidc_exchange",  # needs a single-use code only a callback issues
+    "_get_oidc_config":    "label and flags for the login page; no secrets",
+    "_get_oidc_login":     "302 to the provider, sets the flow cookie",
+    "_get_oidc_callback":  "needs the flow cookie AND the matching state",
+    "_post_oidc_exchange": "needs a single-use code only a callback issues",
 }
 
 # WebSocket routes resolve the session INSIDE the handler, because the
@@ -138,7 +141,7 @@ def test_the_route_table_was_found():
 
 def test_every_route_is_authenticated_or_named_public():
     fns = _functions()
-    missing = []
+    naked = []
     for name, path in sorted(_routes().items()):
         assert name in fns, f"route {path} -> {name}: handler not found"
         if name in PUBLIC or name in WS_SELF_AUTH:
@@ -166,7 +169,7 @@ def test_websocket_handlers_authenticate_themselves():
 def test_public_list_names_real_routes():
     # A stale entry is an exemption waiting for a new handler to inherit it.
     routes = _routes()
-    assert not (PUBLIC | WS_SELF_AUTH) - set(routes)
+    assert not (set(PUBLIC) | set(WS_SELF_AUTH)) - set(routes)
 
 
 def test_oww_assets_and_controller_release_need_a_session():
@@ -184,6 +187,6 @@ def test_the_exemptions_are_all_real_routes():
     """An exemption for a handler that no longer exists is a line that reads
     as deliberate and protects nothing — and would silently cover a NEW
     handler that happened to reuse the name."""
-    handlers = set(_routes(_module()))
+    handlers = set(_routes())
     stale = (set(PUBLIC) | set(WS_SELF_AUTH)) - handlers
     assert not stale, f"exemptions for routes that do not exist: {sorted(stale)}"

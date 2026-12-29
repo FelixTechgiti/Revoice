@@ -27,7 +27,7 @@ import em_wake_samples
 import em_wire
 import em_wsclose
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 def _store_wake_candidate(device_id: str, sample: dict) -> int | None:

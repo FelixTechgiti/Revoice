@@ -24,7 +24,7 @@ import em_ota
 import em_releases
 import em_state
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 # Fehler je Geraet, damit ein Fehlschlag nicht jede Minute wiederholt wird.
 _update_errors: dict[str, str] = {}

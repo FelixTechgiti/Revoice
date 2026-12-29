@@ -23,7 +23,7 @@ import em_tasks
 import em_turnclock
 import em_wake_bar
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 async def apply_live_config(device_id: str, live, effective: dict) -> None:
@@ -164,7 +164,7 @@ async def apply_live_config(device_id: str, live, effective: dict) -> None:
     # a turn or playback has it (that ends in leds_off, which picks it up).
     if live.led_scene.get("idle_anim") != was_idle_look and not live.is_busy():
         try:
-            await em_leds.leds_off(live)
+            await em_leds.leds_idle(live)
         except Exception:
             pass  # device offline — the connect path paints it
 

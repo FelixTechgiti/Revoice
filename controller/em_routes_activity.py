@@ -19,7 +19,7 @@ import em_http
 import em_recordings
 import em_wake_samples
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 def register(app: web.Application) -> None:

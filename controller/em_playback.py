@@ -17,7 +17,7 @@ import em_mbc
 import em_playstart
 import em_wire
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 def _limiter_for(device):

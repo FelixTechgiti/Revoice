@@ -632,7 +632,7 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
         )
         log.info(f"[control] Config pushed to {device_id} (volume={device.volume:.3f})")
 
-        await em_leds.leds_off(device)
+        await em_leds.leds_idle(device)
         await api.notify_device_connected(device_id)
         _device_ref = device
         async def _standalone_play(pcm_bytes: bytes, _d=_device_ref) -> bool:
@@ -681,7 +681,7 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
                 await em_playback.run_post_turn_playback(_d, pcm_bytes)
             finally:
                 if ring:
-                    await em_leds.leds_off(_d)
+                    await em_leds.leds_idle(_d)
                 await _d.mic_start()
                 await em_player.resume_interrupted(_d.device_id)
             # Whether the audio actually reached the speaker. Something that
@@ -695,6 +695,69 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
             await em_alarm.start_timer_alarm(_d)
         async def _stop_alarm(_d=_device_ref) -> None:
             await em_alarm.stop_timer_alarm(_d)
+        async def _set_idle_ring(colour: str, level: int,
+                                 effect: str = em_ring_light.EFFECT_NONE,
+                                 _d=_device_ref) -> None:
+            """
+            HA set the ring's resting colour: apply, persist, repaint.
+
+            Persisted read-modify-write, exactly as a volume report is —
+            these live in the same device config row and a blind write would
+            stomp whatever else is in it.
+
+            The repaint is conditional on the ring being at rest. A turn owns
+            it otherwise, and painting the resting colour over a listening
+            ring would tell the user the device had stopped listening while
+            it had not; the turn restores the new colour at its end anyway.
+            """
+            _d.idle_ring            = colour
+            _d.idle_ring_brightness = level
+            _d.idle_effect          = effect
+            _loop = asyncio.get_event_loop()
+            try:
+                stored = await _loop.run_in_executor(
+                    None, db.get_device_config, _d.device_id)
+                stored["idleRing"]           = colour
+                stored["idleRingBrightness"] = level
+                stored["idleEffect"]         = effect
+                await _loop.run_in_executor(
+                    None, db.set_device_config, _d.device_id, stored)
+            except Exception as e:
+                log.warning(
+                    f"[{_d.device_id}] Ring light not persisted: {e}")
+            if not (_d.speaking or _d.thinking or _d.listening):
+                await em_leds.leds_idle(_d)
+
+        async def _play_ring_effect(anim: dict, seconds: float,
+                                    _d=_device_ref) -> None:
+            """
+            Play a one-shot notification on the ring, then put it back.
+
+            Refused while a turn owns the ring. A notification that paints
+            over the listening ring tells the user the device stopped
+            listening when it did not, and the ring is the ONLY thing saying
+            so — there is no second indicator to fall back on. Refusing is
+            visible in the log; stomping would not be.
+
+            The anim carries its own TTL, so the device clears it whatever
+            happens here. The sleep is only about when the RESTING colour
+            comes back, and the re-check after it is what stops a
+            notification that overlapped the start of a turn from painting
+            over that turn's ring on the way out.
+            """
+            if not _d.led_anim_capable:
+                return
+            if _d.speaking or _d.thinking or _d.listening:
+                log.info(
+                    f"[{_d.device_id}] Ring effect skipped — a turn owns "
+                    f"the ring"
+                )
+                return
+            await _d.send_led_anim(anim)
+            await asyncio.sleep(seconds)
+            if not (_d.speaking or _d.thinking or _d.listening):
+                await em_leds.leds_idle(_d)
+
         async def _set_mute(_d=_device_ref) -> None:
             """
             Home Assistant asked to mute this device's microphone.

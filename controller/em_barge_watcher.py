@@ -26,7 +26,7 @@ import em_wakelevel
 import em_wakeword
 import em_wire
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 async def barge_watcher(device: em_device.Device, playback_started: asyncio.Event):

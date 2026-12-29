@@ -26,7 +26,7 @@ import em_support
 from version import VERSION as CONTROLLER_VERSION
 from version import firmware_update as _firmware_update
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 
 def register(app: web.Application) -> None:

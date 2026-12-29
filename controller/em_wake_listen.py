@@ -33,7 +33,7 @@ import em_wake_model
 import em_wakeword
 import em_wire
 
-log = logging.getLogger("echomuse")
+log = logging.getLogger("revoice")
 
 
 # Control-plane RTT probing. 5s rather than the old 30s keepalive cadence:
@@ -811,7 +811,7 @@ async def _stream_listen(device: em_device.Device):
                             # retires it. Plain off, not _leds_turn_end:
                             # there was no turn, so an outcome cue would be
                             # inventing one.
-                            await em_leds.leds_off(device)
+                            await em_leds.leds_idle(device)
                             log.info(
                                 f"[{device.device_id}] Wake ceded to "
                                 f"{won_by} (arbitration; score={score:.3f}, "

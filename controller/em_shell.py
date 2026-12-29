@@ -21,7 +21,7 @@ from shlex import quote as _sh_quote
 import em_shellplane
 import em_state
 
-log = logging.getLogger("echomuse.api")
+log = logging.getLogger("revoice.api")
 
 # Run on the device around the rename of a verified file. md5 reads the page
 # cache, so it proves the bytes arrived, not that they reached flash: a

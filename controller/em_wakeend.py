@@ -29,7 +29,7 @@ import logging
 import os
 from pathlib import Path
 
-log = logging.getLogger("echomuse.wakeend")
+log = logging.getLogger("revoice.wakeend")
 
 KEY = b"echomuse.wakeend.v1"
 TEMPLATES_DIR = Path(__file__).resolve().parent / "wakeend"
