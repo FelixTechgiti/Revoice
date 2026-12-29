@@ -11688,7 +11688,8 @@ Object.entries(CONFIG_SECTIONS).forEach(([sid, keys]) => {
 });
 // Mirror of em_config_sections.STATE_KEYS — always the device's own,
 // never fleet-inherited, whatever the section scoping says.
-const STATE_KEYS = ['startupVolume'];
+const STATE_KEYS = ['startupVolume', 'idleRing', 'idleRingBrightness',
+                    'idleEffect'];
 // Mirror of em_config_sections.DEVICE_KEY_DEFAULTS — one Echo's own, never
 // the fleet's: off unless set on that Echo.
 const DEVICE_KEY_DEFAULTS = { sshEnabled: false, sshAuthorizedKeys: '', wakeClipUpload: false };

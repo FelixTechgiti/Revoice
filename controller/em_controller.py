@@ -315,6 +315,7 @@ CONTROL_HANDLERS = {
     "listen_state":     em_control_handlers.on_listen_state,
     "listen_end":       em_control_handlers.on_listen_end,
     "ble_adverts":      em_control_handlers.on_ble_adverts,
+    "endpoint_restart_result": em_control_handlers.on_endpoint_restart_result,
     "wifi_scan_result": em_control_handlers.on_wifi_scan_result,
     "log":              em_control_handlers.on_log,
     "pair_request":     _on_pair_request,

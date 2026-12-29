@@ -278,6 +278,17 @@ _endpoint_restart_waiters: dict[tuple[str, str], asyncio.Future] = {}
 # does not hold an HTTP request open.
 ENDPOINT_RESTART_TIMEOUT_S = 5.0
 
+def notify_endpoint_restart_result(device_id: str, kind: str,
+                                   restarted: bool) -> None:
+    """Called by em_control_handlers when a device answers an
+    endpoint_restart. Without it every ask times out at
+    ENDPOINT_RESTART_TIMEOUT_S and reports "no answer", which the install
+    then has to render as "cannot tell" for a restart that worked."""
+    fut = _endpoint_restart_waiters.get((device_id, kind))
+    if fut is not None and not fut.done():
+        fut.set_result(bool(restarted))
+
+
 async def _ask_endpoint_restart(live, kind: str) -> bool | None:
     """
     Ask the device to re-execute one endpoint; report what it says it did.

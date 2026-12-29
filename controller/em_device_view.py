@@ -268,6 +268,13 @@ def merge_device(row, boot: dict | None = None) -> dict:
         # the controller can supply neither — so firmware missing either
         # gets the toggle disabled WITH THE REASON, which needs the two
         # reported apart.
+        # Endpoint liveness: whether the firmware can report it at all,
+        # and what it last said. The two are separate because firmware
+        # that cannot report must not render as "not running" — all
+        # three endpoints shipped before the report did.
+        "endpointHealthCapable": getattr(live, "endpoint_health_capable", False) if live else False,
+        "endpointHealth":  getattr(live, "endpoint_health", None) if live else None,
+        "endpointRestartCapable": getattr(live, "endpoint_restart_capable", False) if live else False,
         "outputChainCapable": getattr(live, "output_chain_on_device", False) if live else False,
         "jackDetectCapable": live.jack_detect_capable if live else False,
         # Sendspin player (#89): whether the firmware has one, and its status

@@ -16,6 +16,7 @@ suite deliberately keeps out. The handler wiring is a two-line call into
 this function on each of the two write paths.
 """
 
+import re
 from pathlib import Path
 
 import pytest

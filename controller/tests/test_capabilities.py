@@ -120,7 +120,20 @@ def test_speaker_protection_hides_on_stock_sound():
     assert "stock_sound_capable" in _sources.all_source()
     assert "stockSoundCapable" in _device_record()
     jsx = (ROOT / "controller" / "static" / "dashboard.jsx").read_text()
-    assert re.search(r"\{!stockSoundCapable && \(\s*<StageAdvanced", jsx)
+    # The gate moved INSIDE the StageAdvanced when the jack bypass came back
+    # (#231): the protection switch is still hidden on stock_sound firmware,
+    # which keeps the guard on whatever the switch says, but the bypass below
+    # it is not — with a plug in, the voicing and its law stand down and the
+    # bypass is exactly what decides the guard.
+    block = re.search(r"<StageAdvanced open=\{advPlay\}.*?</StageAdvanced>",
+                      jsx, re.S)
+    assert block, "the advanced playback section is gone"
+    assert re.search(r"\{!stockSoundCapable && \(<>", block.group(0)), \
+        "the speaker-protection switch is no longer hidden on stock_sound"
+    assert "cfgSpeakerProtection" in block.group(0).split("</>)}")[0], \
+        "the protection switch is outside the stock_sound gate"
+    assert "cfgJackBypass" in block.group(0).split("</>)}")[1], \
+        "the jack bypass is inside the stock_sound gate — it must not be"
 
 
 def test_response_level_is_gated_on_its_capability():
@@ -412,13 +425,13 @@ def test_endpoint_liveness_is_a_capability_and_a_runtime_state():
     caps = device_capabilities()
     assert "endpoint_health" in caps, "firmware no longer announces endpoint_health"
 
-    ctl = CONTROLLER.read_text()
+    ctl = _sources.all_source()
     assert '"endpoints"' in ctl, \
         "the stats allowlist must carry endpoints, or it is dropped in the relay"
     assert "endpoint_health_capable" in ctl, \
         "em_controller must expose the endpoint-health capability"
 
-    api = API.read_text()
+    api = _sources.all_source()
     for field in ("endpointHealthCapable", "endpointHealth"):
         assert field in api, f"/api/devices must surface {field}"
 
@@ -534,13 +547,13 @@ def test_endpoint_restart_is_announced_not_assumed():
     assert "endpoint_restart" in caps, \
         "firmware no longer announces endpoint_restart"
 
-    ctl = CONTROLLER.read_text()
+    ctl = _sources.all_source()
     assert "endpoint_restart_capable" in ctl, \
         "em_controller must expose the capability"
     assert "endpoint_restart_result" in ctl, \
         "nothing routes the device's answer back to the waiting install"
 
-    api = API.read_text()
+    api = _sources.all_source()
     assert "em_endpoint_restart.decide" in api, \
         "the install path does not consult the decision"
     assert "notify_endpoint_restart_result" in api, \

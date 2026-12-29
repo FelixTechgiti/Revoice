@@ -84,7 +84,11 @@ def test_apply_reaches_baseline_and_keeps_site_and_state_keys():
     # The clear re-sends state keys, or the controller refuses it as a drop.
     path, body = api.posts[-1]
     assert path.endswith("G090BBBB0000BBBB/config")
-    assert body == {"config_sections": [], **{k: 89 for k in STATE_KEYS}}
+    # The state keys this device HAS, not all of them: baseline.apply keeps
+    # `k in cfg["config"]`, so a device with no ring colour is not sent one.
+    held = {k: 89 for k in STATE_KEYS if k in api.devices["G090BBBB0000BBBB"]["config"]}
+    assert body == {"config_sections": [], **held}
+    assert "startupVolume" in held, "the guard stopped covering anything"
 
 
 def test_apply_writes_nothing_at_baseline():

@@ -16,6 +16,7 @@ import em_ble_proxy
 import em_db as db
 import em_dbwriter
 import em_device
+import em_endpoint_sync
 import em_device_view
 import em_esphome as esphome
 import em_events
@@ -180,6 +181,13 @@ async def on_stats(device: em_device.Device, msg: dict) -> None:
         # allowlist: it is a state, not a metric, and
         # the hourly rollup averages numbers.
         "aecRef":        msg.get("aecRef"),
+        # Endpoint liveness, per ENABLED endpoint (endpoint_health).
+        # On the stats tick rather than the register message, because
+        # whether a process is alive is true at 14:44 and false at
+        # 14:45 — reported once at registration it would be wrong for
+        # however long the device stayed connected, which here is days.
+        # A state, so it is deliberately not in record_device_stats.
+        "endpoints":     msg.get("endpoints"),
         "ssh":           msg.get("ssh"),  # {listening, hostKey}; a state
     }
     # Shadow summary → hourly rollup. Present only while the
@@ -597,6 +605,19 @@ async def on_ble_adverts(device: em_device.Device, msg: dict) -> None:
     em_ble_proxy.forward_adverts(
         device_id, msg.get("adverts") or []
     )
+
+
+async def on_endpoint_restart_result(device: em_device.Device,
+                                     msg: dict) -> None:
+    """The device's answer to an endpoint_restart: what it ACTUALLY did.
+
+    The decision says what should happen; this says what did. They come
+    apart when an endpoint stops between the health report and the message
+    arriving — rare, and precisely where a confident sentence would be
+    wrong.
+    """
+    em_endpoint_sync.notify_endpoint_restart_result(
+        device.device_id, msg.get("kind") or "", bool(msg.get("restarted")))
 
 
 async def on_wifi_scan_result(device: em_device.Device, msg: dict) -> None:

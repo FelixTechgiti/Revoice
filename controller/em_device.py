@@ -813,6 +813,40 @@ class Device:
         return self.link_down_since is not None
 
     @property
+    def endpoint_health(self):
+        """
+        What each ENABLED endpoint is doing right now, from the stats tick,
+        or None from firmware that cannot say.
+
+        None means firmware too old to report it, NOT that nothing is
+        running — and here that distinction is the one that matters most: a
+        device with an orphaned shairport-sync holding TCP 5000 has an
+        installed, executable, correctly-sized binary and appears in not one
+        AirPlay picker. "I cannot see" and "it is down" must not render the
+        same, because only one of them is worth walking over to the device
+        for.
+        """
+        return (self.stats or {}).get("endpoints")
+
+    @property
+    def endpoint_health_capable(self) -> bool:
+        """Whether this firmware reports endpoint liveness at all."""
+        return "endpoint_health" in (self.capabilities or [])
+
+    @property
+    def endpoint_restart_capable(self) -> bool:
+        """
+        Whether this firmware can be asked to re-execute an endpoint.
+
+        Announced rather than assumed: an unknown control message is ignored
+        SILENTLY at both ends, so a controller that assumed it would report
+        "restarted, the new binary is live" about a process still executing
+        the old inode — the exact failure the message exists to end, with a
+        reassuring sentence on top.
+        """
+        return "endpoint_restart" in (self.capabilities or [])
+
+    @property
     def audio_state_capable(self) -> bool:
         """
         Whether this firmware reports which source owns its music plane.

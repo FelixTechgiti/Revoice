@@ -14,6 +14,7 @@ same rule twice, which turns drift into a red test instead of a support
 thread.
 """
 
+import re
 import sys
 from pathlib import Path
 

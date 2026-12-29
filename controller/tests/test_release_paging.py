@@ -52,7 +52,10 @@ def test_only_one_place_builds_a_releases_url():
 
 
 def test_every_poll_defaults_to_the_same_repository():
-    defaults = set(re.findall(r'get_config\(\s*"github_repo",\s*([^)]+)\)', SRC))
+    # Both call shapes: get_config("github_repo", X) and the executor form
+    # run_in_executor(None, db.get_config, "github_repo", X), which is what
+    # every poll uses now that the reads are off the event loop.
+    defaults = set(re.findall(r'get_config[(,]\s*"github_repo",\s*([^),]+)', SRC))
     # Both spellings name the ONE constant: em_releases defines it, and the
     # fork's routes reach it through that module.
     defaults = {d.rsplit(".", 1)[-1] for d in defaults}
