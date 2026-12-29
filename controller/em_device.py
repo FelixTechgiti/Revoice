@@ -24,6 +24,7 @@ import em_listen
 import em_mbc
 import em_opus
 import em_pacing
+import em_ring_light
 import em_platform
 import em_player
 import em_playstart
@@ -136,6 +137,16 @@ class Device:
         # a reconnect installs a NEW object and this one is discarded by
         # _release_device_services.
         self.link_down_since: float | None = None
+        # Ring resting state — Home Assistant's light entity
+        # (em_ring_light). Seeded from the device's stored config on
+        # the first push; these defaults only cover the window before
+        # that arrives.
+        self.idle_ring: str            = em_ring_light.DEFAULT_COLOR
+        self.idle_ring_brightness: int = 0
+        # The resting ANIMATION, when HA has selected one (#66).
+        # EFFECT_NONE is the solid-colour behaviour this shipped with,
+        # so an unset device is byte-for-byte what it was.
+        self.idle_effect: str          = em_ring_light.EFFECT_NONE
         # Which source owns the DEVICE's own music plane, as it last said.
         # None means it has not told us — firmware without `audio_state`, or
         # a device that has not registered since this controller started. It

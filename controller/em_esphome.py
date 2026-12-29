@@ -1049,7 +1049,7 @@ class RevoiceSatellite(SatelliteServerProtocol):
                     if srv._play_ring_effect is not None:
                         em_tasks.spawn(srv._play_ring_effect(
                                 anim, em_ring_light.effect_seconds(effect)),
-                            f"ring effect {effect}",
+                            name=f"ring effect {effect}",
                         )
                     yield self._light_state_msg()
                     return
@@ -1153,7 +1153,7 @@ class RevoiceSatellite(SatelliteServerProtocol):
                 msg.media_id,
                 preannounce_media_id=msg.preannounce_media_id,
                 start_conversation=msg.start_conversation,
-            ), "announcement")
+            ), name="announcement")
             yield api_pb2.MediaPlayerStateResponse(
                 key=MEDIA_PLAYER_KEY,
                 state=MediaPlayerState.PLAYING,
