@@ -76,6 +76,7 @@ import em_updates
 import em_netflash
 import em_endpoint_bins
 import em_endpoint_release
+import em_ghthrottle
 import em_endpoint_restart
 import em_mdnsscan
 import em_devicepaths
@@ -197,6 +198,14 @@ MAX_RELEASE_PAGES = 3
 _release_cache: dict = {}
 _release_cache_ts: float = 0.0
 RELEASE_CACHE_TTL = 60  # seconds
+
+# One hold-off for every GitHub poll in this process (#409). The limit is per
+# ADDRESS, so a refusal to the firmware poll is a refusal to the emOS poll a
+# second later; letting the second one out spends a request that was never
+# going to be answered, and on a secondary limit extends it. See
+# em_ghthrottle for what the headers mean and why the absence of one is a
+# value rather than a reason to retry at once.
+_gh_gate = em_ghthrottle.Gate()
 
 # Controller releases are `controller-v*` TAGS with no GitHub Release behind
 # them — controller-release.yml publishes a GHCR image and nothing else (see
@@ -4316,6 +4325,17 @@ async def _post_check_release(request: web.Request) -> web.Response:
     # Same button, same question: the Updates tab shows emOS beside firmware.
     await _fetch_latest_emos_release()
     if release is None:
+        # The dashboard shows this string verbatim in an alert, so it is the
+        # whole of what the reader gets. "Could not fetch release from
+        # GitHub" reads as "there is no release" and sent somebody looking
+        # at the release first, when the answer was to wait a minute (#409).
+        held = _gh_gate.blocked_for(time.monotonic())
+        if held > 0:
+            return _error(
+                "github_throttled",
+                f"GitHub is rate-limiting this host. "
+                f"Try again in {int(held) + 1} s — the release itself is fine.",
+                503)
         return _error("no_release", "Could not fetch release from GitHub", 502)
     return _ok(release)
 
@@ -5338,7 +5358,19 @@ async def _github_releases(repo: str, what: str) -> Optional[list]:
 
     Stops at the first short page — GitHub returns fewer than `per_page` only
     on the last one — so the normal case is exactly one request.
+
+    Nothing goes out while the shared hold-off is closed (#409). That is also
+    a FAILED poll from a caller's point of view, and deliberately so: the
+    alternative is serving a stale answer dressed as a fresh one, and every
+    caller here already keeps whatever it had rather than treating None as
+    "the release went away".
     """
+    held = _gh_gate.blocked_for(time.monotonic())
+    if held > 0:
+        log.info(f"[api] Not polling GitHub for {what}: "
+                 f"holding off {held:.0f}s ({_gh_gate.reason})")
+        return None
+
     out: list = []
     try:
         async with aiohttp.ClientSession() as session:
@@ -5351,8 +5383,21 @@ async def _github_releases(repo: str, what: str) -> Optional[list]:
                     timeout=aiohttp.ClientTimeout(total=10),
                 ) as resp:
                     if resp.status != 200:
-                        log.warning(f"[api] GitHub returned {resp.status} for "
-                                    f"{what} (page {page})")
+                        # Read the headers BEFORE deciding what to say: a 403
+                        # is GitHub's word for both of its rate limits, and
+                        # "Could not fetch release" is what sent somebody
+                        # looking at the release instead of at the clock.
+                        delay = _gh_gate.record_refusal(
+                            time.monotonic(), resp.status, resp.headers,
+                            now_epoch=time.time())
+                        if delay > 0:
+                            log.warning(
+                                f"[api] GitHub is rate-limiting this host "
+                                f"({resp.status} for {what}, page {page}); "
+                                f"holding every poll off for {delay:.0f}s")
+                        else:
+                            log.warning(f"[api] GitHub returned {resp.status} "
+                                        f"for {what} (page {page})")
                         # A later page failing is not a reason to discard the
                         # earlier ones: the newest releases are on page 1, and
                         # every selector here wants the newest match.
@@ -5367,6 +5412,7 @@ async def _github_releases(repo: str, what: str) -> Optional[list]:
     except Exception as e:
         log.warning(f"[api] Could not poll GitHub for {what}: {e}")
         return out or None
+    _gh_gate.record_success(time.monotonic())
     return out
 
 
@@ -7140,6 +7186,9 @@ async def _post_provision_diagnostics(request: web.Request) -> web.Response:
 # seconds rather than a restart. A cold controller does one extra fetch.
 _emos_release_cache: Optional[dict] = None
 _emos_release_ts: float = 0.0
+# When an attempt may next be made, as opposed to when one last SUCCEEDED.
+# The two were one field, and that is the whole of #409's second half.
+_emos_retry_at: float = 0.0
 
 
 async def _get_cached_emos_release() -> Optional[dict]:
@@ -7156,8 +7205,17 @@ async def _get_cached_emos_release() -> Optional[dict]:
     The emOS TAB deliberately keeps calling `_fetch_latest_emos_release`
     directly. It is the page somebody opens when they are about to write a
     partition, and a release cut two minutes ago should be visible there.
+
+    **The gate is on the next ATTEMPT, not on the last success** (#409). It
+    used to be the latter, which meant that while the fetch kept failing
+    there was no gate at all: this runs on every `/api/devices` poll, so an
+    open dashboard spent a request a minute, for ever — measured on
+    2026-12-29 as three emOS polls exactly sixty seconds apart, feeding the
+    very rate limit they were waiting out. A throttle that engages only when
+    things are working is the wrong way round, and it makes the fault
+    self-sustaining rather than transient.
     """
-    global _emos_release_cache, _emos_release_ts
+    global _emos_release_cache, _emos_release_ts, _emos_retry_at
 
     interval = _update_check_interval()
     now = time.time()
@@ -7165,13 +7223,17 @@ async def _get_cached_emos_release() -> Optional[dict]:
         return _emos_release_cache
     if _emos_release_cache and (now - _emos_release_ts) < interval:
         return _emos_release_cache
+    if now < _emos_retry_at:
+        return _emos_release_cache
 
     fresh = await _fetch_latest_emos_release()
     # A FAILED poll must not evict a good answer — `_github_releases` returns
     # None for a network blip, and treating that as "no release exists" would
-    # flip every device to unknown on one dropped request.
+    # flip every device to unknown on one dropped request. It still costs a
+    # wait, which is the line below.
     if fresh:
         _emos_release_cache, _emos_release_ts = fresh, now
+    _emos_retry_at = em_ghthrottle.retry_at(now, bool(fresh), interval)
     return _emos_release_cache
 def _remember_emos_latest(tag: str) -> None:
     global _emos_latest

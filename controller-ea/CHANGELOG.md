@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.80.0-fx.1
+
+### „Could not fetch release from GitHub", obwohl mit dem Release alles in Ordnung war
+
+**Wenn die Update-Suche das meldete, lag es fast immer an GitHub selbst, und
+eine Minute später ging es wieder.** GitHub bremst Anfragen, die zu schnell
+hintereinander kommen, und der Controller fragt unangemeldet — die Schwelle
+ist also niedrig. Am 29.12.2026 gemessen: zehn abgewiesene Anfragen in
+fünfzehn Sekunden, siebzig Sekunden danach lief dieselbe Abfrage durch.
+
+Drei Dinge ändern sich:
+
+- **Die Meldung sagt jetzt, was los ist.** Sie nennt die Drosselung und wie
+  lange du warten musst, statt zu klingen, als gäbe es kein Release.
+- **Der Controller hört zu, wenn GitHub „warte" sagt**, und hält dann jede
+  Abfrage so lange zurück, wie verlangt wurde. Vorher fragte er sofort wieder
+  — und genau das verlängert die Sperre.
+- **Ein offenes Dashboard hört auf, die Sperre zu füttern.** Die emOS-Abfrage
+  lief bei jeder Aktualisierung der Geräteliste erneut los, solange sie
+  scheiterte, also im Minutentakt, unbegrenzt. Sie wartet jetzt auch nach
+  einem Fehlschlag.
+
+**Was du merkst:** Mehrfaches Klicken auf „Suche…" macht es nicht mehr
+schlimmer, und ein Tab, der über Nacht offen bleibt, hält den Controller nicht
+mehr in der Drosselung fest.
+
 ## 2.79.0-fx.1
 
 ### Koppeln ersetzt den Knopf „Secure link"
