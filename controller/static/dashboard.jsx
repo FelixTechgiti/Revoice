@@ -1907,6 +1907,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
   const [sections, setSections] = useState(device.config_sections ?? []);
   const [logs, setLogs] = useState([]);
   const [logsLoading, setLogsLoading] = useState(false);
+  const [fetchingSup, setFetchingSup] = useState(false);
   const [pushLog, setPushLog] = useState([]);
   const [pushing, setPushing] = useState(false);
   const [emosBusy, setEmosBusy] = useState(false);
@@ -2166,6 +2167,25 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
       setIdentifyNote(e.error || 'Identify failed');
       setIdentifying(false);
     }
+  }
+
+  async function doSupervisorLog() {
+    // The device's own persistent log, fetched on demand. The automatic
+    // fetch fires only after a FAILED UPDATE, and the faults this file
+    // records are wider than that — a controller never found, a speaker
+    // Android never released. Both survive the power cycle used to recover
+    // from them, and until this button nothing asked for them.
+    //
+    // It lands in the log list below rather than in an alert, so it can be
+    // scrolled, copied and read beside the lines the device relayed live.
+    setFetchingSup(true);
+    try {
+      const r = await API.post(`/api/devices/${device.device_id}/supervisor_log`, {});
+      if (r.empty) alert('No supervisor log on the device yet.');
+      const logs = await API.get(`/api/devices/${device.device_id}/logs?limit=50`);
+      setLogs(logs);
+    } catch(e) { alert(e.error || 'Could not fetch the supervisor log'); }
+    setFetchingSup(false);
   }
 
   async function doDebloat() {
@@ -4005,7 +4025,15 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
           {/* LOGS */}
           {tab === 'logs' && (
             <div>
-              <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-xs)', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-heading)', marginBottom: 'var(--space-8)' }}>Device and controller logs</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-8)' }}>
+                <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-xs)', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-heading)' }}>Device and controller logs</div>
+                {isAdmin && (
+                  <Pill small disabled={fetchingSup || !device.connected}
+                        onClick={doSupervisorLog}>
+                    {fetchingSup ? 'Fetching…' : 'Fetch supervisor log'}
+                  </Pill>
+                )}
+              </div>
               {logsLoading ? (
                 <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-base)', color: 'var(--muted)' }}>Loading…</div>
               ) : logs.length === 0 ? (
@@ -4128,6 +4156,14 @@ const _ADB = (() => {
       // every visit. adb 2.1.0 requires a store: without one, any adbd that
       // asks for a key (FireOS with ro.adb.secure=1) crashed the step on
       // credentialStore.iterateKeys(). TWRP never asks, which hid it.
+      //
+      // The name stays 'EchoMuse' through the rename, and that is the fifth
+      // name on the list in the root CLAUDE.md: it is the IndexedDB database
+      // this key lives in, so renaming it does not move the key — it hides
+      // it. Every browser that has already provisioned a Dot would come back
+      // with a new key and be refused by an adbd that trusts the old one,
+      // with the prompt to accept it on the Dot's own screen, which a Dot
+      // does not have. Nobody sees this string.
       credentialStore: new credMod.default('EchoMuse'),
     };
     logFn('ADB library loaded.');
@@ -4417,6 +4453,65 @@ function _bannerMode(banner) {
 }
 
 const _MODE_NAME = { twrp: 'TWRP recovery', android: 'Android' };
+
+// What to say when the first step could not get an ADB connection at all.
+//
+// **`No device selected.` covers two situations that look identical and want
+// opposite responses**, and until #134 it named neither. The ordinary one is a
+// dismissed picker, a Dot that is off, or a charge-only cable — replug and
+// retry, and retrying is right. The other is a Dot that is ALREADY RUNNING
+// emOS, where retrying can never work: there is no adbd to find and there
+// never will be, because `f_acm` is the whole point of not needing a daemon.
+// It offers a USB serial console instead, so the ADB picker is empty and there
+// is nothing to pick.
+//
+// **Nothing here can tell the two apart, and that is not a gap to close.**
+// Enumerating serial ports needs a user gesture of its own, so the page cannot
+// go looking for the console to decide. What it can do is stop the second case
+// from being INVISIBLE — which is the whole of what made it a dead end rather
+// than a detour, since the way through has existed since emOS 0.4 and appeared
+// in no dialog.
+//
+// Pure, and returns lines rather than logging them, so the wording is testable
+// without a browser. The wording is the deliverable here: same reasoning as
+// `web_usb_blocked.test.mjs`, which says it outright — what matters is the
+// advice, not the detection.
+//
+// Keyed on the step ID rather than its number: both flows put this step at 0
+// today, and the two lists disagree elsewhere (`install_em` is step 11 in one
+// and step 3 in the other), which is why the failure handler below keys off
+// IDs too.
+function connectFailureAdvice(message, stepId) {
+  if (stepId !== 'connect_android') return [];
+  const m = String(message || '').toLowerCase();
+
+  // The secure-context refusal already carries its own fix, and `webUsbBlocked`
+  // is the one copy of it. Repeating anything here would be a second wording to
+  // keep in step with the first.
+  if (m.includes('secure context') || m.includes('webusb')) return [];
+
+  // Chrome rejects an empty or dismissed picker with this; so does the wrapper
+  // when it gets nothing back. Matched loosely because the two phrasings differ
+  // and neither is ours.
+  if (!m.includes('no device selected') && !m.includes('no device found')) return [];
+
+  return [
+    { level: 'warn', text:
+      'Nothing was selected — and two different situations look identical here.' },
+    { level: 'warn', text:
+      '· The picker was dismissed, or the Dot is off or on a charge-only '
+      + 'cable. Replug and retry.' },
+    { level: 'warn', text:
+      '· The Dot is ALREADY RUNNING emOS. Retrying cannot help: emOS has no '
+      + 'adbd and never will, so it offers a serial console and the ADB picker '
+      + 'has nothing to show.' },
+    { level: 'warn', text:
+      'If it is on emOS: open the console and run `/init recovery`. The Dot '
+      + 'reboots into TWRP, and this step accepts a device that is already '
+      + 'there — it reads the FireOS build off /system rather than trusting '
+      + 'the recovery ramdisk\'s own properties.' },
+  ];
+}
 
 // Whether a reconnected Echo is in the wrong mode for the step. A serial step
 // has no ADB mode: its restore reconnects in TWRP on purpose.
@@ -5091,10 +5186,10 @@ function _wizardLogClass(msg, type) {
 // Code addresses these steps by id (_E below), never by position, so a step
 // can come or go without renumbering the runner and the panels.
 const _EMOS_STEPS = [
-  { id: 'connect_android', mode: 'android', label: 'Connect Device',    desc: 'Connect the Echo via USB. It can be booted into Android or already in TWRP. Appears as "AEOBC" or "AEORD" (Android) or "Echo" (TWRP) in the USB picker.' },
+  { id: 'connect_android', mode: 'android', label: 'Connect Device',    desc: 'Connect the Echo via USB. It can be booted into Android or already in TWRP. Appears as "AEOBC" or "AEORD" (Android) or "Echo" (TWRP) in the USB picker. Already running emOS? It has no adbd, so the picker stays empty — run /init recovery from its console first, then connect here.' },
   { id: 'connect_twrp',    mode: 'twrp',    label: 'Connect to TWRP',   desc: 'Wait for the device to reach TWRP, then reconnect — it appears as "Echo" in the USB picker. Everything after this happens there.' },
   { id: 'escrow_boot',     mode: 'twrp',    label: 'Escrow Boot Image', desc: 'Read the stock boot partition off the device and keep a copy. This one file is both the build input and your backup if we need to roll back.' },
-  { id: 'install_em',      mode: 'twrp',    label: 'Install EchoMuse',  desc: 'Push the server binary, startup script and TLS credentials to /data, which survives the boot-partition write.' },
+  { id: 'install_em',      mode: 'twrp',    label: 'Install Revoice',  desc: 'Push the server binary, startup script and TLS credentials to /data, which survives the boot-partition write.' },
   { id: 'build_emos',      mode: 'twrp',    label: 'Build emOS',        desc: 'The controller repacks your own escrowed image with the emOS init, reusing your kernel and device trees.' },
   { id: 'flash_emos',      mode: 'twrp',    label: 'Flash and Verify',  desc: 'Write the built image to the boot partition and read it back to confirm it landed.' },
   { id: 'reboot_watch',    mode: 'serial',  label: 'Reboot and Watch',  desc: 'Reboot into emOS and follow the first boot over the USB serial console while the ring fills.' },
@@ -6487,7 +6582,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
     const board = _echoBoard(model, name);
     setProvBoard(board);
     // Radar runs emOS only: FireOS 6 on it is Amazon's headless build, which
-    // EchoMuse does not drive. Its one unlock (amonet-radar) has none of
+    // Revoice does not drive. Its one unlock (amonet-radar) has none of
     // amonet-biscuit's generations, so _unlockVerdict is biscuit's alone.
     // The donut likewise: its FireOS 6 is the same headless build, and its
     // unlock (kaeru) leaves no amonet LK to read.
@@ -6496,7 +6591,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
       expectDisconnect.current = true;
       try { await c.close(); } catch {}
       setAdb(null);
-      throw new Error(`This is ${emosOnly[board]}, which EchoMuse supports on emOS only. `
+      throw new Error(`This is ${emosOnly[board]}, which Revoice supports on emOS only. `
         + 'Nothing has been written. Use the emOS flow.');
     }
     const unlock = emosOnly[board] ? { v2: false, evidence: [] }
@@ -7236,7 +7331,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
           ? ' The Echo is unlocked, since it is in TWRP; this is the wizard failing to read it. '
             + 'Try this step again, and if it repeats, use Download diagnostics and attach the '
             + 'file to an issue.'
-          : ' EchoMuse only builds for amonet 1 with TWRP 3.2.3 and FireOS 5, or amonet 2 with '
+          : ' Revoice only builds for amonet 1 with TWRP 3.2.3 and FireOS 5, or amonet 2 with '
             + 'TWRP 3.7.0 and FireOS 6. A TWRP or amonet updated by hand would explain this; '
             + 'please open an issue with Download diagnostics attached.';
     return { ok: false, gen, confirmed: seen, notes, reason:
@@ -8957,7 +9052,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
       ev.split('\n').map(l => l.trim()).filter(Boolean)
         .forEach(l => addLog(`  ${l}`, 'warn'));
       throw new Error('/data could not be mounted in TWRP, so there is nowhere '
-        + 'to install EchoMuse — tried the fstab entry, TWRP\'s own mount, and '
+        + 'to install Revoice — tried the fstab entry, TWRP\'s own mount, and '
         + 'the userdata partition directly as ext4 and f2fs. Nothing has been '
         + 'written and the device is still in TWRP.\n\n'
         + 'The unlock can leave this partition blank, and FireOS formats it on '
@@ -10496,7 +10591,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
         // idempotent and costs three shell round trips.
         case 'install_em':      await prepareTwrpForInstall(c);
                                 await ensureWifiNvram(c);
-                                await runInstallEchoMuse(c, binaryFile, useLatest); break;
+                                await runInstallRevoice(c, binaryFile, useLatest); break;
         case 'build_emos':      await runBuildEmos(useLatest); break;
         case 'flash_emos':      await runFlashEmos(c); break;
         case 'reboot_watch':    await runRebootAndWatch(c); break;
@@ -12635,7 +12730,7 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
       <Stage n="06" title="Bluetooth"
         chips={<><ScopeChip tone="device">Device</ScopeChip><ScopeChip tone="controller">Controller</ScopeChip></>}
         desc={'Turns the device into a Home Assistant Bluetooth proxy: it passively listens for BLE advertisements (presence beacons, temperature sensors) and forwards them to HA as a separate ESPHome device — independent of the voice assistant.'
-          + (androidBluetooth ? " On an Echo running FireOS 5, turning it on permanently takes the Bluetooth chip from Android (Bluetooth speaker pairing, never used by EchoMuse, stops being possible)." : '')}
+          + (androidBluetooth ? " On an Echo running FireOS 5, turning it on permanently takes the Bluetooth chip from Android (Bluetooth speaker pairing, never used by Revoice, stops being possible)." : '')}
         scope={scopeEl('bluetooth')} dim={secStyle('bluetooth')}
         after={(config.bleProxyConnections ?? false) ? blePanel : null}>
         <div className="em-grid2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 var(--space-12)', ...inputStyle }}>
@@ -12890,7 +12985,7 @@ function SshAccess({ deviceId, status, own, isAdmin }) {
   return (
     <div style={{ fontFamily: mono, fontSize: 'var(--fs-md)', color: 'var(--text2)', display: 'flex', flexDirection: 'column', gap: 'var(--space-4)', minWidth: 0 }}>
       <Toggle label="SSH" disabled={!isAdmin}
-        sub="root login with the keys below; runs even when EchoMuse does not"
+        sub="root login with the keys below; runs even when Revoice does not"
         value={on} onChange={setOn}/>
       <label style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', minWidth: 0 }}>
         <span style={{ color: 'var(--muted)', fontSize: 'var(--fs-sm)' }}>Public keys (ssh-ed25519, one per line)</span>
@@ -14331,7 +14426,7 @@ function App() {
       {/* Header */}
       <div className="em-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 'var(--space-18)' }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 'var(--space-7)' }}>
-          <h1 style={{ fontFamily: "var(--font-sans)", fontSize: 'var(--fs-3xl)', color: 'var(--text)', fontWeight: 600, letterSpacing: 'var(--tracking-tight)' }}>EchoMuse</h1>
+          <h1 style={{ fontFamily: "var(--font-sans)", fontSize: 'var(--fs-3xl)', color: 'var(--text)', fontWeight: 600, letterSpacing: 'var(--tracking-tight)' }}>Revoice</h1>
           <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-sm)', color: 'var(--muted)', letterSpacing: 'var(--tracking-label)', textTransform: 'uppercase' }}>Device Management</div>
           {status?.controller_version && (
             /* Deliberately IN PLACE of the version rather than a banner beside
@@ -14415,7 +14510,7 @@ function App() {
               <div style={{ fontFamily:"var(--font-mono)", fontSize:'var(--fs-xs)', color:'var(--muted)',
                             marginTop:'var(--space-7)', lineHeight:1.6 }}>
                 {isIngress()
-                  ? 'Update EchoMuse in Home Assistant, as you would any other app.'
+                  ? 'Update Revoice in Home Assistant, as you would any other app.'
                   : 'Update it yourself, in the folder that holds your compose file:'}
               </div>
               {!isIngress() && <pre style={{
@@ -14562,7 +14657,7 @@ function App() {
 
       {devices.length === 0 && !loadError && !isAdmin && (
         <div style={{ textAlign: 'center', padding: 'var(--space-30) 0', fontFamily: "var(--font-mono)", fontSize: 'var(--fs-base)', color: 'var(--muted)' }}>
-          No devices yet — power on an EchoMuse device to see it appear here
+          No devices yet — power on an Revoice device to see it appear here
         </div>
 
       {loadError && (

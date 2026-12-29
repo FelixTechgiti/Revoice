@@ -577,6 +577,8 @@ class RevoiceSatellite(SatelliteServerProtocol):
                 srv.idle_effect if srv else em_ring_light.EFFECT_NONE),
             **fields,
         )
+
+    @property
     def _current_muted(self) -> bool:
         """Output mute as HA should see it (em_output_mute)."""
         if self._owning_server is not None:

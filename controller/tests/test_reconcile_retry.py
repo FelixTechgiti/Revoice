@@ -9,6 +9,7 @@ had no wake word (035T, 2026-10-24).
 import asyncio
 import time
 
+import em_endpoint_sync
 import em_oww_sync
 import em_payloads
 import em_reconcile
@@ -34,9 +35,17 @@ def _steps(monkeypatch, oww):
         calls.append(("other", live))
         return True
 
+    async def bins(live, device_id):
+        calls.append(("endpoint bins", live))
+
     monkeypatch.setattr(em_oww_sync, "reconcile", reconcile)
     monkeypatch.setattr(em_payloads, "sync_start_script", ok)
     monkeypatch.setattr(em_payloads, "sync_endpoints", ok)
+    # The fourth payload, which would otherwise reach the real store and the
+    # network: these tests are about the DEBOUNCE, and a step that raises
+    # hands it back, so an unstubbed one fails every assertion here for a
+    # reason that has nothing to do with what is being tested.
+    monkeypatch.setattr(em_endpoint_sync, "_sync_endpoint_bins", bins)
     return calls
 
 
@@ -67,7 +76,8 @@ def test_a_failed_step_retries_after_a_minute_not_fifteen(monkeypatch):
     calls = _steps(monkeypatch, fails)
 
     _run(em_reconcile.on_connect("D", live))
-    assert [c[0] for c in calls] == ["oww", "other", "other"], "the others still run"
+    assert [c[0] for c in calls] == ["oww", "other", "other", "endpoint bins"], \
+        "the others still run"
     now = time.monotonic()
     assert not em_reconcile._due("D", now + 1)
     assert em_reconcile._due("D", now + em_reconcile.RETRY_S + 1)

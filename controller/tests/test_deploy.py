@@ -289,7 +289,10 @@ def test_debloat_sync_reconciles_both_halves():
     """
     fn = _sources.def_source("sync_debloat")
 
-    assert "echomuse-debloat.sh" in fn, "the boot script half must be synced"
+    assert "revoice-debloat.sh" in fn, "the boot script half must be synced"
+    assert "DEBLOAT_SCRIPT_LEGACY" in fn, (
+        "the sync must delete the pre-rename script as it installs the "
+        "current one — Magisk runs every file in service.d")
     assert "debloat_packages()" in fn, "the pm-hide half must be reconciled"
     assert "pm hide" in fn, "drifted packages must actually be hidden"
     # Rename-based replacement: the running shell keeps the old inode.
@@ -474,7 +477,9 @@ def test_controller_update_is_advisory_only():
     # re-point the boundary, which takes a second.
     jsx = (root / "static" / "dashboard.jsx").read_text()
     start = jsx.index("{/* Controller update notice.")
-    banner = jsx[start:jsx.index('<div className="em-fleet"', start)]
+    # The banner's own closing brace; the `em-fleet` div that used to mark
+    # the end is no longer the next thing after it.
+    banner = jsx[start:jsx.index("\n      )}", start)]
     for forbidden in ("API.post", "API.put", "API.delete", "onClick={doUpdate"):
         assert forbidden not in banner, (
             f"the controller update notice must not perform actions, found "
@@ -3034,10 +3039,18 @@ def test_the_emos_release_workflow_asserts_what_it_publishes():
         "the release must assert init32 is a 32-bit ARM binary"
     assert "statically linked" in wf, "the release must assert the inits are static"
     # The off-target checks run against the source being published. Each one
-    # drives a parser or an invariant whose failure is silent on hardware.
-    for check in ("ringsim --check", "pwcheck", "tmoutcheck", "wpacheck",
-                  "cmdlinecheck", "dnscheck", "wifiundocheck", "dhcpcheck"):
-        assert check in wf, f"the release must run {check}"
+    # drives a parser or an invariant whose failure is SILENT on hardware, so
+    # every one in the tree has to run — which is why the workflow iterates
+    # the directory and this guard checks the loop rather than listing names.
+    # A list here is a claim about a directory that nothing notices going
+    # stale, which is the mistake the workflow's own comment records: it said
+    # "all four of them" while the tree held six and the job ran four.
+    assert "ringsim --check" in wf, "the release must run the ring simulator"
+    assert "for c in emos/init/*check.c" in wf, (
+        "the release must run EVERY off-target check in the directory, not a "
+        "list of them")
+    found = sorted(p.stem for p in (CONTROLLER.parent / "emos" / "init").glob("*check.c"))
+    assert len(found) >= 8, f"the off-target checks have gone missing: {found}"
     # The bundle is what carries everything but the compat init, so a release
     # that skipped building it would publish an empty-handed payload.
     assert "make-payload-bundle.py" in wf, \
@@ -3294,23 +3307,29 @@ def test_a_slow_update_is_not_reported_as_a_rollback():
     while the dashboard said it had rolled back.
     """
     from pathlib import Path
-    api = (Path(__file__).resolve().parent.parent / "em_api.py").read_text()
+    ota = (Path(__file__).resolve().parent.parent / "em_ota.py").read_text()
 
-    fn = api[api.index("async def _monitor_reconnect"):]
-    fn = fn[:fn.index("\n# ─── Shell helpers")]
-    assert "reconnected" in fn, \
-        "_monitor_reconnect no longer tracks whether the device came back at all"
-    assert '"absent"' in fn and '"rolled_back"' in fn and '"confirmed"' in fn, \
-        "the three outcomes collapsed back into a boolean"
+    # The three outcomes live in failed_update_outcome, which is pure and so
+    # can be tested directly — the monitor itself only has to answer whether
+    # the device came back on a new version. What matters is that the verdict
+    # takes `connected`: without it the stored version alone says "old",
+    # because only a registering device updates it, and every Echo that died
+    # on its update was reported as having auto-rolled back.
+    fn = ota[ota.index("def failed_update_outcome"):]
+    fn = fn[:fn.index("\nasync def ", 10)] if "\nasync def " in fn[10:] else fn
+    assert '"not_back"' in fn and '"rolled_back"' in fn, \
+        "the outcomes collapsed back into a boolean"
+    assert "connected" in fn, \
+        "the verdict is taken from the stored version alone again"
 
     # The rollback claim may be made ONLY where the device actually returned.
-    body = api[api.index("outcome = await _monitor_reconnect"):]
-    body = body[:body.index("async def _run_rollback")]
-    rolled = body.index('elif outcome == "rolled_back"')
-    absent = body.index("else:", rolled)
-    assert "auto-rolled back" not in body[absent:], \
+    body = ota[ota.index("outcome = failed_update_outcome"):]
+    body = body[:body.index("def failed_update_outcome")]
+    not_back = body.index('if outcome == "not_back"')
+    rolled = body.index('elif outcome ==', not_back)
+    assert "auto-rolled back" not in body[not_back:rolled], \
         "a device that never came back is still being called a rollback"
-    assert "_pending_ota[device_id]" in body[absent:], \
+    assert "pending[device_id]" in body[not_back:rolled], \
         "the verdict is not left open for the device to settle"
 
 
@@ -3326,10 +3345,12 @@ def test_the_open_verdict_is_settled_when_the_device_returns():
 
     connect = api[api.index("async def notify_device_connected"):]
     connect = connect[:connect.index("async def notify_device_disconnected")]
-    assert "_settle_pending_ota" in connect, \
+    assert "em_ota.settle_pending" in connect, \
         "nothing closes a pending update when the device comes back"
 
-    fn = api[api.index("async def _settle_pending_ota"):]
+    # settle_pending lives in em_ota now, beside the state it closes out.
+    ota = (Path(__file__).resolve().parent.parent / "em_ota.py").read_text()
+    fn = ota[ota.index("async def settle_pending"):]
     fn = fn[:fn.index("\nasync def ", 10)]
     assert "device_updated" in fn, "a late success is never recorded as one"
     assert "device_auto_rolled_back" in fn, "a real rollback learned late is lost"
@@ -3347,7 +3368,7 @@ def test_exec_is_admin_and_leaves_a_record():
     device.
     """
     from pathlib import Path
-    api = (Path(__file__).resolve().parent.parent / "em_api.py").read_text()
+    api = apisrc.source()
 
     assert '/api/devices/{id}/exec' in api, "no one-shot exec endpoint"
 
@@ -3411,10 +3432,10 @@ def test_the_update_ring_is_cleared_on_every_exit_path():
     substitute: 180s of spinning after a failed update is still wrong.
     """
     from pathlib import Path
-    api = (Path(__file__).resolve().parent.parent / "em_api.py").read_text()
+    ota = (Path(__file__).resolve().parent.parent / "em_ota.py").read_text()
 
-    fn = api[api.index("async def _run_update_locked"):]
-    fn = fn[:fn.index("async def _run_rollback")]
+    fn = ota[ota.index("async def _run_update_locked"):]
+    fn = fn[:fn.index("def failed_update_outcome")]
 
     assert "_leds_updating" in fn, "the ring never starts turning"
     assert "finally:" in fn, \
@@ -3432,9 +3453,9 @@ def test_the_update_ring_hands_back_to_home_assistants_colour():
     on into a dark ring, on every update.
     """
     from pathlib import Path
-    api = (Path(__file__).resolve().parent.parent / "em_api.py").read_text()
+    ota = (Path(__file__).resolve().parent.parent / "em_ota.py").read_text()
 
-    fn = api[api.index("async def _leds_update_done"):]
+    fn = ota[ota.index("async def _leds_update_done"):]
     fn = fn[:fn.index("async def _run_update_locked")]
     assert "painted_rgb" in fn, \
         "the update ring blanks the ring instead of restoring the resting colour"
@@ -3746,7 +3767,7 @@ def test_the_image_keeps_its_data_on_the_mounted_directory():
     for compose in ("docker-compose.yml", "docker-compose.deploy.yml"):
         assert ":/app/data" in (root / compose).read_text(), compose
     # The add-on keeps its own path, which has to win over the image's.
-    assert 'DB_PATH: "/data/echomuse.db"' in (root / "config.yaml").read_text()
+    assert 'DB_PATH: "/data/revoice.db"' in (root / "config.yaml").read_text()
 
 
 def test_every_emos_panel_button_runs_its_own_step_by_id():

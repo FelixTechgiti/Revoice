@@ -18,14 +18,18 @@ CONTROLLER = Path(__file__).resolve().parents[1]
 def _finally_src() -> str:
     src = _sources.all_source()
     start = src.index("log.info(f\"[control] Device disconnected")
-    end = src.index("# ─── Data plane handler", start)
+    end = src.index("# ─── Wake-word sample capture", start)
     return src[start:end]
 
 
 def test_teardown_is_deferred_not_immediate():
     src = _sources.all_source()
     start = src.index('log.info(f"[control] Device disconnected')
-    seg = src[start:start + 1200]
+    # Wide enough for the reasoning that sits between the log line and the
+    # spawn: what this checks is that nothing TEARS DOWN in between, and a
+    # byte budget that the comments can outgrow fails as broken rather
+    # than as the invariant being violated.
+    seg = src[start:start + 3000]
     task_call = seg.index("em_tasks.spawn(")
     sync_path = seg[:task_call]
     for call in ("esphome.device_disconnected",
@@ -60,8 +64,8 @@ def test_a_blipped_device_is_held_link_down_not_popped():
 
     src = (CONTROLLER / "em_controller.py").read_text()
     start = src.index("async def _release_device_services")
-    task = src[start:src.index("# ─── Data plane handler", start)]
-    assert "_devices.pop" in task, \
+    task = src[start:src.index("# ─── Wake-word sample capture", start)]
+    assert "em_state.devices.pop" in task, \
         "the grace task owns the removal now — nothing else does it"
 
 
@@ -78,7 +82,10 @@ def test_get_device_refuses_a_link_down_device():
     code = "\n".join(
         l for l in body.splitlines() if not l.lstrip().startswith("#")
     )
-    assert "link_down" in code, \
+    # Either spelling: get_device delegates to em_state.live, which is the
+    # one place the filter lives now that the routes are spread over 58
+    # modules and each of them can reach the registry.
+    assert "link_down" in code or "em_state.live" in code, \
         "get_device must filter out a device inside its reconnect grace"
     assert "def get_device_any" in src, \
         "state readouts still need a way to reach the object"
@@ -89,7 +96,8 @@ def test_the_grace_task_checks_for_a_replacement():
     start = src.index("async def _release_device_services")
     task = src[start:start + 2500]
     assert "CONTROL_RECONNECT_GRACE_S" in task
-    assert "em_state.devices.get(device.device_id)" in task, \
+    assert ("em_state.devices.get(device.device_id)" in task
+            or "get_device_any(device.device_id)" in task), \
         "the task must check whether a replacement registered"
     for call in ("notify_device_disconnected", "esphome.device_disconnected",
                  "em_ble_proxy.device_disconnected", "device_gone"):

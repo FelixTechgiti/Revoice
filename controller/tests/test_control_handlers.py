@@ -50,8 +50,10 @@ def _run(coro):
 
 def _spec_section() -> str:
     text = SPEC.read_text()
-    return text[text.index("**Device → Controller**"):
-                text.index("**Controller → Device**")]
+    # Die Ueberschriften sind deutsch: docs/ ist es (CLAUDE.md §6), und der
+    # Waechter folgt der Datei statt umgekehrt.
+    return text[text.index("**Gerät → Controller**"):
+                text.index("**Controller → Gerät**")]
 
 
 def _spec_device_to_controller() -> set[str]:

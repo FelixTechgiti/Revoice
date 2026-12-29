@@ -167,7 +167,16 @@ async def push_endpoints(live, device_id: str) -> None:
 
 # Magisk service.d location of the boot-time debloat script. Installed by the
 # provisioning wizard; synced from here afterwards.
-DEBLOAT_SCRIPT_PATH = "/sbin/.core/img/.core/service.d/echomuse-debloat.sh"
+_SERVICE_D = "/sbin/.core/img/.core/service.d"
+DEBLOAT_SCRIPT_PATH = f"{_SERVICE_D}/revoice-debloat.sh"
+# The same script under the name it had before the 2026-09-10 rename, DELETED
+# as the current one is installed. Magisk runs EVERY script it finds in
+# service.d, so a device that was provisioned as EchoMuse and then synced by
+# this controller would run the debloat twice, off two files that drift apart
+# from the next payload change onwards. Not dead code: it goes when no device
+# provisioned under the old name can reach this controller, which is not a
+# date anybody can name.
+DEBLOAT_SCRIPT_LEGACY = f"{_SERVICE_D}/echomuse-debloat.sh"
 
 
 def debloat_packages() -> list[str]:
@@ -213,9 +222,9 @@ async def sync_debloat(live, device_id: str) -> None:
     """
     # ── half 1: the boot script ──────────────────────────────────────────────
     try:
-        script = (PAYLOADS_DIR / "echomuse-debloat.sh").read_bytes()
+        script = (PAYLOADS_DIR / "revoice-debloat.sh").read_bytes()
     except OSError as e:
-        log.error(f"[api] echomuse-debloat.sh payload unreadable — skipping sync: {e}")
+        log.error(f"[api] revoice-debloat.sh payload unreadable — skipping sync: {e}")
         script = None
 
     if script is not None:
@@ -245,6 +254,7 @@ async def sync_debloat(live, device_id: str) -> None:
                     f'NEW=$(busybox md5sum {tmp} | busybox cut -d" " -f1); '
                     f'if [ "$NEW" = "{want}" ]; then '
                     f'mv {tmp} {DEBLOAT_SCRIPT_PATH} && chmod 755 {DEBLOAT_SCRIPT_PATH} '
+                    f'&& rm -f {DEBLOAT_SCRIPT_LEGACY} '
                     f'&& {em_shell.FLUSH} && echo DEBLOAT_SYNCED; '
                     f'else rm -f {tmp}; echo DEBLOAT_MD5_MISMATCH:$NEW; fi')
                 await em_events.push_log(

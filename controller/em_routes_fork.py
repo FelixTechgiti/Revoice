@@ -564,7 +564,8 @@ async def _get_device_emos(request: web.Request) -> web.Response:
     # explain a device that is in trouble, and "which userspace is this"
     # vanishing exactly when the device goes away is the failure the stored
     # column exists to prevent.
-    row = db.get_device(device_id)
+    loop = asyncio.get_event_loop()
+    row = await loop.run_in_executor(None, db.get_device, device_id)
     base_os = (getattr(live, "base_os", None) if live else None) \
               or (row["base_os"] if row else None)
 
@@ -613,7 +614,8 @@ async def _get_device_emos(request: web.Request) -> web.Response:
     # What the device HAS, folded together with what this controller asked
     # of it. Either half alone accuses the wrong side: a missing AirPlay 2
     # binary is a fault only where somebody switched AirPlay 2 on.
-    cfg = db.get_effective_device_config(device_id) or {}
+    cfg = await loop.run_in_executor(
+        None, db.get_effective_device_config, device_id) or {}
     diag = em_devicediag.with_intent(
         em_devicediag.parse_diag(probe),
         airplay_on=bool(cfg.get("airplayEnabled")),

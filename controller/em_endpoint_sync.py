@@ -93,7 +93,8 @@ async def _fetch_latest_endpoints_release(force: bool = False) -> Optional[dict]
             and (time.monotonic() - _endpoint_release_ts) < ENDPOINT_POLL_TTL):
         return _endpoint_release_cache
 
-    repo = db.get_config("github_repo", em_releases.DEFAULT_GITHUB_REPO)
+    repo = await asyncio.get_event_loop().run_in_executor(
+        None, db.get_config, "github_repo", em_releases.DEFAULT_GITHUB_REPO)
     releases = await em_releases._github_releases(repo, "endpoint releases")
     if releases is None:
         # The PREVIOUS answer, not None. A failed poll is not evidence that the
