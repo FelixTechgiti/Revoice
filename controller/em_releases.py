@@ -44,7 +44,89 @@ log = logging.getLogger("revoice.api")
 # on this one page, and EA prereleases of firmware and emOS sit ahead of it:
 # at 10, the two EA releases of 2026-11-02 pushed emos-v0.10 to 12th and every
 # GA emOS install failed at Build emOS (#1090).
+# The repository every release poll reads when nothing is configured.
+#
+# ONE constant, because there were three and they disagreed: the firmware
+# poll defaulted to this fork while the endpoint and emOS polls defaulted to
+# upstream, which publishes no endpoints-v* at all — so a fresh install with
+# nothing configured answered "nothing is published" for ever, correctly,
+# about a different repository.
+DEFAULT_GITHUB_REPO = "FelixTechgiti/Revoice"
+
+RELEASES_PER_PAGE = 100
+# Three selectors read ONE releases list — firmware v*, emos-v*, endpoints-v*
+# — so the release CADENCE of one namespace decides whether another can be
+# seen at all. Bounded rather than unbounded: a repository with thousands of
+# releases must not turn one poll into a hundred requests, and the loop stops
+# at the first short page, so the normal case is a single request.
+MAX_RELEASE_PAGES = 3
+GITHUB_RELEASES_URL = (
+    "https://api.github.com/repos/{repo}/releases?per_page={per_page}&page={page}"
+)
+# Kept for readers and callers that want the first page's URL by itself.
 GITHUB_API_URL = "https://api.github.com/repos/{repo}/releases?per_page=100"
+
+async def _github_releases(repo: str, what: str) -> Optional[list]:
+    """
+    Every release the repository has, newest first, up to MAX_RELEASE_PAGES.
+
+    The ONE place a releases URL is built. Three selectors pick opposite
+    things out of this list and each keeps its own cache — that separation is
+    deliberate — but they must not each decide how much of the list they can
+    see, because that is how one namespace's release cadence silently hid
+    another's: measured 2026-09-11, ten firmware releases had accumulated in
+    front of endpoints-v1.1.0 and the endpoint selector answered "nothing is
+    published" about a release two days old.
+
+    Returns None when the poll FAILED, and a list (possibly empty) when it
+    succeeded and there is nothing there. Callers rely on that difference: a
+    failed poll is not evidence that a release went away, and collapsing the
+    two is how a network blip reads as "nothing is published".
+
+    Stops at the first short page — GitHub returns fewer than `per_page` only
+    on the last one — so the normal case is exactly one request.
+    """
+    held = _gh_gate.blocked_for(time.monotonic())
+    if held > 0:
+        log.info(f"[api] Not polling GitHub: holding off {held:.0f}s "
+                 f"({_gh_gate.reason})")
+        return None
+    out: list = []
+    try:
+        async with aiohttp.ClientSession() as session:
+            for page in range(1, MAX_RELEASE_PAGES + 1):
+                url = GITHUB_RELEASES_URL.format(
+                    repo=repo, per_page=RELEASES_PER_PAGE, page=page)
+                async with session.get(
+                    url,
+                    headers={"Accept": "application/vnd.github.v3+json"},
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    if resp.status != 200:
+                        delay = _gh_gate.record_refusal(
+                            time.monotonic(), resp.status, resp.headers,
+                            now_epoch=time.time())
+                        if delay > 0:
+                            log.warning(
+                                f"[api] GitHub is rate-limiting this host "
+                                f"({resp.status}); holding every poll off for "
+                                f"{delay:.0f}s")
+                        log.warning(
+                            f"[api] GitHub API returned {resp.status} for {what}")
+                        return None
+                    batch = await resp.json()
+                if not isinstance(batch, list):
+                    log.warning(f"[api] GitHub returned a non-list for {what}")
+                    return out or None
+                out.extend(batch)
+                if len(batch) < RELEASES_PER_PAGE:
+                    break
+    except Exception as e:
+        log.warning(f"[api] Could not poll GitHub for {what}: {e}")
+        return out or None
+    _gh_gate.record_success(time.monotonic())
+    return out
+
 
 # How long to cache GitHub release info in memory (seconds).
 # DB is the persistent cache; this avoids hitting the DB on every
@@ -234,36 +316,12 @@ async def fetch_firmware(force: bool = False) -> Optional[dict]:
 
     loop = asyncio.get_running_loop()
     repo = await loop.run_in_executor(
-        None, db.get_config, "github_repo", "wilbowes/EchoMuse")
-    url  = GITHUB_API_URL.format(repo=repo)
-
-    log.info(f"[api] Polling GitHub releases: {url}")
-    held = _gh_gate.blocked_for(time.monotonic())
-    if held > 0:
-        log.info(f"[api] Not polling GitHub: holding off {held:.0f}s "
-                 f"({_gh_gate.reason})")
+        None, db.get_config, "github_repo", DEFAULT_GITHUB_REPO)
+    log.info(f"[api] Polling GitHub releases for {repo}")
+    releases = await _github_releases(repo, "firmware releases")
+    if releases is None:
         return None
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                url,
-                headers={"Accept": "application/vnd.github.v3+json"},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status != 200:
-                    delay = _gh_gate.record_refusal(
-                        time.monotonic(), resp.status, resp.headers,
-                        now_epoch=time.time())
-                    if delay > 0:
-                        log.warning(
-                            f"[api] GitHub is rate-limiting this host "
-                            f"({resp.status}); holding every poll off for "
-                            f"{delay:.0f}s")
-                    log.warning(f"[api] GitHub API returned {resp.status}")
-                    return None
-                releases = await resp.json()
-        _gh_gate.record_success(time.monotonic())
-
         # Newest device firmware release this controller may offer: a GA
         # controller only GA (vX.Y.Z), an EA or dev controller EA
         # (vX.Y.Z-ea.N, published as a prerelease) too. Controller releases
@@ -353,7 +411,7 @@ async def fetch_controller(force: bool = False) -> Optional[dict]:
     if not force and await loop.run_in_executor(None, check_interval) <= 0:
         return _controller_cache or None
     repo = await loop.run_in_executor(
-        None, db.get_config, "github_repo", "wilbowes/EchoMuse")
+        None, db.get_config, "github_repo", DEFAULT_GITHUB_REPO)
     headers = {"Accept": "application/vnd.github+json"}
     timeout = aiohttp.ClientTimeout(total=10)
 
@@ -459,35 +517,9 @@ async def fetch_emos() -> Optional[dict]:
     release, and this one cannot select a firmware release.
     """
     repo = await asyncio.get_running_loop().run_in_executor(
-        None, db.get_config, "github_repo", "wilbowes/EchoMuse")
-    url = GITHUB_API_URL.format(repo=repo)
-    held = _gh_gate.blocked_for(time.monotonic())
-    if held > 0:
-        log.info(f"[api] Not polling GitHub: holding off {held:.0f}s "
-                 f"({_gh_gate.reason})")
-        return None
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                url,
-                headers={"Accept": "application/vnd.github.v3+json"},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status != 200:
-                    delay = _gh_gate.record_refusal(
-                        time.monotonic(), resp.status, resp.headers,
-                        now_epoch=time.time())
-                    if delay > 0:
-                        log.warning(
-                            f"[api] GitHub is rate-limiting this host "
-                            f"({resp.status}); holding every poll off for "
-                            f"{delay:.0f}s")
-                    log.warning(f"[api] GitHub API returned {resp.status} for emOS releases")
-                    return None
-                releases = await resp.json()
-        _gh_gate.record_success(time.monotonic())
-    except Exception as e:
-        log.warning(f"[api] Could not poll GitHub for emOS releases: {e}")
+        None, db.get_config, "github_repo", DEFAULT_GITHUB_REPO)
+    releases = await _github_releases(repo, "emOS releases")
+    if releases is None:
         return None
 
     # EA emOS (emos-vX.Y-ea.N) only for controllers that take EA firmware.

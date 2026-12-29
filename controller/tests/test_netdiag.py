@@ -58,9 +58,10 @@ def test_the_checks_are_read_only():
 
 
 def _api():
-    here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "..", "em_api.py"), encoding="utf-8") as f:
-        return f.read()
+    # Die Fork-Routen liegen seit dem Sync vom 2026-12-29 in em_routes_fork;
+    # apisrc sucht ueber alle Module, damit ein Umzug den Waechter rot macht.
+    import apisrc
+    return apisrc.source()
 
 
 def test_the_endpoint_exists_and_is_admin_only():

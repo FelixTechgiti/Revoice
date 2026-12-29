@@ -14,11 +14,14 @@ Which is the state this feature was added to end (#255).
 import re
 from pathlib import Path
 
+import apisrc
 import em_platform
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTROLLER = (ROOT / "controller" / "em_controller.py").read_text()
-API = (ROOT / "controller" / "em_api.py").read_text()
+# Seit dem Upstream-Sync vom 2026-12-29 ist em_api 300 Zeilen gross; die
+# Routen liegen in em_routes_*, die Geraetesicht in em_device_view.
+API = apisrc.source()
 DB = (ROOT / "controller" / "em_db.py").read_text()
 DASHBOARD = (ROOT / "controller" / "static" / "dashboard.jsx").read_text()
 PLATFORM_GO = (ROOT / "device" / "internal" / "platform" / "platform.go").read_text()
@@ -90,20 +93,25 @@ def test_the_api_serves_the_stored_value_when_the_device_is_offline():
     assert 'row["emos_ver"] if "emos_ver" in row.keys() else None' in API
 
 
-def test_the_release_lookup_is_cached_for_the_devices_list():
+def test_the_devices_list_never_fetches_the_release():
     """
-    `_fetch_latest_emos_release` has no cache of its own, and `/api/devices`
-    is polled continuously by every open dashboard. Calling it directly there
-    is one outbound GitHub request per poll per user — the background traffic
-    the update-check interval exists to bound.
+    `/api/devices` is polled continuously by every open dashboard, so a fetch
+    there is one outbound GitHub request per poll per user — the background
+    traffic the update-check interval exists to bound. This fork paced it
+    with a cache keyed on the last SUCCESS, which meant no gate at all while
+    the fetch kept failing (#409).
+
+    Upstream removed the call instead: the view reads
+    `em_releases.emos_latest_version()`, a stored value. A read cannot be
+    rate-limited, so the fault is gone by construction rather than by a
+    timer, and this pins the property that makes that true.
     """
-    assert "async def _get_cached_emos_release" in API
-    devices = API.split("async def _current_releases")[1].split("\n@auth")[0]
-    assert "_get_cached_emos_release()" in devices
-    assert "_fetch_latest_emos_release()" not in devices, (
-        "the devices list calls the UNCACHED fetcher — one GitHub request per "
-        "dashboard poll"
-    )
+    view = (ROOT / "controller" / "em_device_view.py").read_text()
+    assert "em_releases.emos_latest_version()" in view
+    for forbidden in ("fetch_emos(", "_github_releases("):
+        assert forbidden not in view, (
+            f"em_device_view calls {forbidden} — /api/devices runs on every "
+            "dashboard poll")
 
 
 def test_a_failed_poll_does_not_evict_a_good_answer():
@@ -111,11 +119,20 @@ def test_a_failed_poll_does_not_evict_a_good_answer():
     `_github_releases` returns None for a network blip, and treating that as
     "no release exists" flips every device to unknown on one dropped request
     — an indicator that flickers is one people learn to ignore.
+
+    The remembered tag is only ever overwritten by a real one, and the read
+    falls through to the stored config row, so neither a failed poll nor a
+    controller restart can blank it.
     """
-    fn = API.split("async def _get_cached_emos_release")[1].split("\nasync def ")[0]
-    assert re.search(r"if fresh:\s*\n\s*_emos_release_cache", fn), (
-        "the cache is written unconditionally, so a failed poll clears it"
-    )
+    src = (ROOT / "controller" / "em_releases.py").read_text()
+    fn = src.split("def _remember_emos")[1].split("\ndef ")[0]
+    assert re.search(r"if tag and tag != _emos_latest:", fn), (
+        "the remembered tag is written unconditionally, so a failed poll "
+        "clears it")
+    reader = src.split("def emos_latest_version")[1].split("\nasync def ")[0]
+    assert 'db.get_config("latest_emos_version"' in reader, (
+        "the read does not fall back to the stored value, so a restart "
+        "blanks every device's emOS indicator")
 
 
 def test_the_dashboard_reads_the_answer_rather_than_re_deriving_it():

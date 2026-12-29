@@ -525,6 +525,178 @@ async def stream_file(live, data: bytes, dest: str,
 OK_MARK = "__EM_SHELL_OK__"
 
 
+PULL_CHUNK = 1 << 20
+
+# The device's answer is framed by lines it prints itself. Exact whole-line
+# matches, never a substring: the command is sent as ONE line, so a shell that
+# echoes its input cannot produce a line equal to any of these.
+_PULL_BEGIN = "__EMPULL_B64__"
+_PULL_EOB   = "__EMPULL_EOB__"
+_PULL_DONE  = "__PULLEND__"
+
+# The digest of nothing at all. Named, because a device that answers with it
+# has not weighed the chunk — see _pull_range_from_device.
+_EMPTY_MD5 = hashlib.md5(b"").hexdigest()
+
+
+async def pull_range(ws, path: str, offset: int, length: int,
+                                  timeout: float = 60.0):
+    """One chunk of a device file, with its md5, or (None, reason).
+
+    Everything is framed by sentinels. A chunk that arrives without its
+    trailing marker is a truncated read, and truncation is exactly the failure
+    that must not look like a short file.
+
+    **The digest is a SECOND read of the same range, not a re-hash of the
+    base64 we just built, and that is a correction.** The first version kept
+    the encoded chunk in a shell variable and digested it with
+    `printf %s "$__R" | base64 -d | md5sum`. At 64 bytes that works, which is
+    why the header read of a reflash always succeeded; at 1MB the base64 is
+    1.37MB and an argument that size is past `MAX_ARG_STRLEN` (128KB) for any
+    `printf` that is a binary rather than a shell builtin. It fails, md5sum
+    weighs an empty pipe, and the caller is told the chunk arrived corrupt —
+    which is a wrong answer rather than no answer: the bytes were intact, and
+    every reflash refused at offset 0 with nothing wrong with the device
+    (measured 2026-09-20 on a live emOS Echo, both attempts identical).
+
+    Two reads of a block device nothing is writing return the same bytes, so
+    what the digest still proves is the thing that can actually go wrong on
+    this path: that the base64 which arrived here decodes to what the
+    partition holds. What it no longer covers is a file changing under us
+    between the two reads, which is why this stays what its docstring already
+    said it was — a boot-partition reader, not a general file fetch.
+
+    The variable is gone with it: the base64 streams straight out between two
+    sentinel lines, so nothing on the device has to hold a megabyte. The
+    general rule worth keeping is that a shell VARIABLE is not a way around an
+    argument-length limit — it only moves where the limit is met, and `echo`
+    being a builtin everywhere while `printf` need not be is what made the two
+    halves of one command disagree in silence.
+    """
+    skip, count = offset // PULL_CHUNK, max(1, length // PULL_CHUNK)
+    # dd with bs=PULL_CHUNK so skip/count are in whole chunks, then `head -c`
+    # to trim the tail chunk to the real length. Two tools rather than
+    # `bs=1 count=N`, which is exact and takes minutes on this hardware.
+    #
+    # **The -w0 flag DOES NOT EXIST on this device**, so the newlines are
+    # stripped with `tr` instead. Measured on hardware 2026-09-15: busybox
+    # there is v1.22.1 from 2016 and rejects it, usage `base64 [-d] [FILE]`.
+    # `__R` was then empty and the caller reported that the device returned
+    # nothing for the range — an unsupported flag that reads as an unreadable
+    # partition.
+    #
+    # It survived because PUSHING decodes on the device, which this busybox
+    # does support, and every OTA, asset and endpoint-binary transfer is a
+    # push. This is the only path that pulls, so the first thing ever to run
+    # it was the emOS network reflash, on its first attempt against hardware.
+    #
+    # The general rule: a flag is not supported because the tool is.
+    #
+    # **And a tool is not the one you mean because its name is on PATH** —
+    # the same failure one level down, hit on the very next device (#320).
+    # `head` was written bare here; on FireOS 6 that resolves to
+    # /system/bin/head, which is toybox, whose head has no `-c` at all. It
+    # answers `head: not integer: c` on stderr, the shell plane is not a pty
+    # so that lands in the same stream as the data, and b64decode then refuses
+    # a body that is an error message — reported as an unreadable partition.
+    #
+    # FireOS 5 ships toolbox, FireOS 6 ships toybox, emOS puts ours in /sbin,
+    # and /system is mounted under all of them. Which binary answers a bare
+    # name is a property of the DEVICE. So every tool in a device command is
+    # named, and tests/test_device_cmd_guard.py keeps it that way.
+    read = (f"dd if={_sh_quote(path)} bs={PULL_CHUNK} skip={skip} "
+            f"count={count} 2>/dev/null | busybox head -c {length}")
+    cmd = (f"echo {_PULL_BEGIN}; "
+           f"{read} | busybox base64 | busybox tr -d '\\n'; echo; "
+           f"echo {_PULL_EOB}; "
+           f"echo \"MD5:$({read} | busybox md5sum | cut -d' ' -f1)\"; "
+           f"echo {_PULL_DONE}")
+    await ws.send(cmd + "\n")
+
+    buf = ""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            msg = await asyncio.wait_for(ws.recv(), timeout=10.0)
+        except asyncio.TimeoutError:
+            continue
+        buf += msg.decode("utf-8", errors="replace") if isinstance(msg, bytes) else msg
+        if _PULL_DONE in buf:
+            break
+
+    if _PULL_DONE not in buf:
+        return None, "the read did not complete"
+
+    # Stripped per line, so a shell plane that puts a carriage return on the
+    # end cannot turn a sentinel into an unrecognised line or a base64 body
+    # into something b64decode refuses.
+    lines = [line.strip() for line in buf.splitlines()]
+    try:
+        begin = len(lines) - 1 - lines[::-1].index(_PULL_BEGIN)
+        eob = begin + 1 + lines[begin + 1:].index(_PULL_EOB)
+    except ValueError:
+        return None, "the device's answer arrived unframed, so it is incomplete"
+
+    b64 = "".join(lines[begin + 1:eob])
+    md5 = ""
+    for line in lines[eob + 1:]:
+        if line.startswith("MD5:"):
+            md5 = line[4:].strip()
+    if not b64:
+        return None, "the device returned nothing for that range"
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        return None, "what came back was not valid base64"
+    if len(raw) != length:
+        return None, f"expected {length} bytes, got {len(raw)}"
+    if not md5:
+        return None, "the device sent no digest, so the bytes are unverifiable"
+    # An empty digest means the device's md5 step read nothing, which says
+    # nothing about the bytes that did arrive. Reporting it as corruption is
+    # how the printf limit above spent two reflash attempts pointing at the
+    # transfer, so it is named separately: unverified, not wrong.
+    if length and md5.lower() == _EMPTY_MD5:
+        return None, ("the device digested no bytes at all, so this chunk is "
+                      "unverified rather than wrong — its md5 step did not run")
+    if hashlib.md5(raw).hexdigest() != md5.lower():
+        return None, "the chunk arrived corrupt — md5 did not match"
+    return raw, ""
+
+
+async def pull_file(live, path: str, length: int):
+    """Read `length` bytes of `path` off the device, verified chunk by chunk.
+
+    Returns (bytes, "") or (None, reason). The counterpart to
+    `stream_file`, and it exists for the network reflash: the only
+    thing that knows this device's kernel and device trees is its own boot
+    partition, and that is what has to come back here for the packer to reuse.
+
+    Deliberately NOT a general file-fetch endpoint. It holds the device's
+    shell lock for the whole transfer, which is minutes for a boot image, so
+    every caller should be something that was going to reboot the device
+    anyway.
+    """
+    device_id = live.device_id
+    try:
+        ws = await get_ws(live)
+    except Exception as e:
+        return None, f"could not open a shell session ({e})"
+    try:
+        out = []
+        got = 0
+        while got < length:
+            want = min(PULL_CHUNK, length - got)
+            raw, why = await pull_range(ws, path, got, want)
+            if raw is None:
+                return None, f"at offset {got}: {why}"
+            out.append(raw)
+            got += len(raw)
+        return b"".join(out), ""
+    finally:
+        await release_ws(device_id, live)
+
+
 async def send_command(live, cmd: str) -> None:
     """Send a command to the device shell and return immediately (fire-and-forget)."""
     try:

@@ -68,3 +68,39 @@ def resolve(config: dict, label: str) -> dict:
         if key in out and not str(out[key] or "").strip():
             out[key] = name
     return out
+
+
+async def with_label(device_id: str, effective: dict) -> dict:
+    """
+    The effective config as it goes ON THE WIRE: empty endpoint names filled
+    from the device's label (#309).
+
+    Every FULL config push goes through this — registration, a config save,
+    and the wake-model installs, which send the whole effective config again
+    and would otherwise hand the device back its serial.
+    `tests/test_endpoint_names.py` pins that no further one appears without
+    it.
+
+    Here rather than in `resolve` so that function stays pure and testable
+    without a database; this is the thin part that knows where a label is
+    kept.
+    """
+    import asyncio
+    import logging
+
+    import em_db as db
+
+    try:
+        row = await asyncio.get_event_loop().run_in_executor(
+            None, db.get_device, device_id
+        )
+    except Exception as e:
+        # A label that cannot be read is a name left at the device's default,
+        # which is the serial — mildly ugly in a picker. Letting it raise
+        # would instead abandon the whole config push, so every OTHER setting
+        # on that Echo would silently stay at its old value because a
+        # cosmetic fallback could not be looked up.
+        logging.getLogger("revoice.api").warning(
+            f"[{device_id}] endpoint names not resolved: {e}")
+        return dict(effective)
+    return resolve(effective, row["label"] if row else "")

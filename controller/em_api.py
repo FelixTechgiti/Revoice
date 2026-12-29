@@ -37,6 +37,7 @@ import logging
 from aiohttp import web
 
 import em_db as db
+import em_devicepaths
 import em_events
 import em_shell
 import em_ota
@@ -222,7 +223,14 @@ async def _collect_supervisor_log(device_id: str) -> None:
     live = em_state.live(device_id)
     if live is None:
         return
-    out = await em_shell.run(live, f"busybox tail -c 4096 {SUPERVISOR_LOG}", timeout=30.0)
+    # EVERY path, not the first readable one: supervisor.log has two writers
+    # — start_server.sh, which the controller pushes, and the firmware's own
+    # internal/bootlog, which arrives by OTA — so they cross the rename on
+    # their own schedules and "first readable" returns whichever half moved
+    # first. See em_devicepaths.every_readable_command.
+    cmd = em_devicepaths.every_readable_command(
+        SUPERVISOR_LOG_NAME, "busybox tail -c 4096")
+    out = await em_shell.run(live, cmd, timeout=30.0)
     text = (out or "").strip()
     if not text:
         await em_events.push_log(device_id, "warn", "controller",
@@ -261,7 +269,7 @@ async def notify_device_connected(device_id: str, version: str | None = None) ->
     # itself, rather than guessed at the 90s mark. Before the version lookup
     # below can go stale, and before the log fetch, because the verdict is
     # what makes the log worth reading.
-    await _settle_pending_ota(device_id, event.get("firmware_ver"))
+    await em_ota.settle_pending(device_id, event.get("firmware_ver"))
 
     # Owed an explanation from a failed update? Collect it now the device is
     # reachable again. Removed from the set on the way in, so a flapping

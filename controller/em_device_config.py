@@ -13,6 +13,7 @@ import re
 
 import em_config_types
 import em_console_pw
+import em_endpoint_names
 import em_esphome
 import em_leds
 import em_oww_metadata
@@ -46,6 +47,7 @@ async def apply_live_config(device_id: str, live, effective: dict) -> None:
     effective, pending_model2 = em_oww_sync.hold_back_model(live, effective, "owwModel2")
     # After the hold-back, so the bar is the one for the model actually sent.
     effective = em_wake_bar.apply(effective)
+    effective = await em_endpoint_names.with_label(device_id, effective)
     await live.send_control({"type": "config", **effective})
     if "owwThreshold" in effective:
         live.oww_threshold = float(effective["owwThreshold"])

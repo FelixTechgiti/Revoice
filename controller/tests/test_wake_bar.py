@@ -114,8 +114,11 @@ def test_every_full_config_send_resolves_the_bar():
             for k, v in zip(node.keys, node.values):
                 if k is None and "em_wake_bar" not in ast.unparse(v):
                     offenders.add((path.stem, ast.unparse(v)))
+    # em_oww_sync builds `on_wire` with em_wake_bar.apply on the line above,
+    # exactly as the other three do — it is spelled as a variable so
+    # tests/test_endpoint_names.py can see the push at all.
     allowed = {("em_controller", "config"), ("em_device_config", "effective"),
-               ("em_device", "kwargs")}
+               ("em_device", "kwargs"), ("em_oww_sync", "on_wire")}
     assert offenders <= allowed, offenders
 
 

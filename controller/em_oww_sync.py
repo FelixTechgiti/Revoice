@@ -19,6 +19,7 @@ import asyncio
 import logging
 
 import em_config_types
+import em_endpoint_names
 import em_db as db
 import em_esphome
 import em_events
@@ -191,7 +192,9 @@ async def install_then_switch(device_id: str, model: str, key: str = "owwModel")
                  f"— dropping the switch to {model}")
         return
 
-    await live.send_control({"type": "config", **em_wake_bar.apply(em_config_types.well_typed(device_id, effective))})
+    on_wire = em_wake_bar.apply(await em_endpoint_names.with_label(
+        device_id, em_config_types.well_typed(device_id, effective)))
+    await live.send_control({"type": "config", **on_wire})
     setattr(live, LIVE_ATTR[key], model)
     if key == "owwModel":
         await em_esphome.update_oww_model(device_id, model)
@@ -213,7 +216,9 @@ async def push_config(device_id: str, live) -> None:
     effective = await loop.run_in_executor(
         None, db.get_effective_device_config, device_id
     )
-    await live.send_control({"type": "config", **em_wake_bar.apply(em_config_types.well_typed(device_id, effective))})
+    on_wire = em_wake_bar.apply(await em_endpoint_names.with_label(
+        device_id, em_config_types.well_typed(device_id, effective)))
+    await live.send_control({"type": "config", **on_wire})
 
 
 async def reconcile(device_id: str, live) -> bool:
@@ -332,7 +337,9 @@ async def reconcile(device_id: str, live) -> bool:
     chosen = [a.name for a in desired if a.kind == "classifier"][:len(words)]
     word_arrived = bool(pushed & set(chosen))
     if action == "deaf" or stream_arrived or scorer_arrived or word_arrived:
-        await live.send_control({"type": "config", **em_wake_bar.apply(em_config_types.well_typed(device_id, effective))})
+        on_wire = em_wake_bar.apply(await em_endpoint_names.with_label(
+            device_id, em_config_types.well_typed(device_id, effective)))
+        await live.send_control({"type": "config", **on_wire})
     if action == "deaf":
         await em_events.push_log(
             device_id, "info", "controller",

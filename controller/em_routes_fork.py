@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Optional
 import os
 import tempfile
 import time
@@ -35,6 +36,8 @@ import em_auth as auth
 import em_db as db
 import em_devicediag
 import em_devicepaths
+import em_emos_build
+import em_emos_ota
 import em_endpoint_bins
 import em_endpoint_release
 import em_endpoint_restart
@@ -44,6 +47,7 @@ import em_http
 import em_mdnsscan
 import em_netdiag
 import em_netflash
+import em_releases
 import em_shell
 import em_state
 import em_tasks
@@ -299,7 +303,7 @@ async def _post_endpoint_use_published(request: web.Request) -> web.Response:
             "upload.", 409)
 
     asset = release["assets"][k.key]
-    data = await _fetch_binary(asset["url"])
+    data = await em_releases.download(asset["url"])
     if not data:
         return _error("download_failed",
                       f"Could not download {k.filename} from {release['tag']}",
@@ -647,8 +651,8 @@ async def _fetch_latest_endpoints_release(force: bool = False) -> Optional[dict]
             and (time.monotonic() - _endpoint_release_ts) < ENDPOINT_POLL_TTL):
         return _endpoint_release_cache
 
-    repo = db.get_config("github_repo", DEFAULT_GITHUB_REPO)
-    releases = await _github_releases(repo, "endpoint releases")
+    repo = db.get_config("github_repo", em_releases.DEFAULT_GITHUB_REPO)
+    releases = await em_releases._github_releases(repo, "endpoint releases")
     if releases is None:
         # The PREVIOUS answer, not None. A failed poll is not evidence that the
         # release went away, and returning None here would make every network
@@ -720,7 +724,7 @@ async def _get_device_emos(request: web.Request) -> web.Response:
     base_os = (getattr(live, "base_os", None) if live else None) \
               or (row["base_os"] if row else None)
 
-    release = await _fetch_latest_emos_release()
+    release = await em_releases.fetch_emos()
     latest = release["version"] if release else ""
 
     out = {
@@ -1051,6 +1055,241 @@ async def _get_device_mdns_scan(request: web.Request) -> web.Response:
 # turn. Keeping the filename here means there is still exactly one place that
 # says what the file is called.
 SUPERVISOR_LOG_NAME = "supervisor.log"
+
+
+
+# The boot partition this reads back and writes. Named, because every
+# number in the reflash is checked against it.
+BOOT_PARTITION_BYTES = 16 * 1024 * 1024
+
+
+async def _emos_restore_good(live, device_id: str, say, verdict: str,
+                             got: str) -> None:
+    """Put the device's own rollback image back after a write that did not
+    verify, and say plainly what state the partition is in.
+
+    **This is the one repair emOS cannot make for itself.** Its rollback
+    restores `boot-good.img` after three unconfirmed boots — from the init
+    INSIDE the image that was just overwritten, so a partition holding half
+    of something never reaches the code that would undo it. The device is
+    still running, still reachable and still holding the good image at this
+    moment; that window closes at the next power cut, and the next power cut
+    is the thing nobody schedules.
+
+    Two failing verdicts arrive here and they are not the same fault:
+
+    - `different` — the partition holds something other than what was sent.
+      The write is the suspect and the restore is the point.
+    - `unreadable` — the read-back produced no digest at all, so nothing is
+      known about the partition. That is not evidence of a bad write, but it
+      is also not permission to leave an unverified boot partition in place:
+      the previous image is the one this device is known to boot, so it goes
+      back and the message says the verification, not the write, is what
+      failed.
+
+    Every outcome ends with a sentence about what happens at the next boot,
+    because that is the only question the person reading this has.
+    """
+    trouble = ("does not hold what was sent" if verdict == "different"
+               else f"could not be read back (the device said: {got[:120]})")
+    say(f"The boot partition {trouble}. Putting the previous image back "
+        f"before anything reboots.", "error")
+
+    good = em_netflash.good_image(
+        await _shell_run(live, em_netflash.good_image_cmd(), timeout=60.0))
+    if good is None:
+        say("Could not read the rollback image to restore it. DO NOT power "
+            "the device off — it is still running the old emOS from RAM, and "
+            "the next boot would come from a partition nothing here can "
+            "vouch for. Reflashing again is the safe move; a cable and TWRP "
+            "are the fallback.", "error")
+        return
+
+    out = await _shell_run(live, em_netflash.restore_cmd(), timeout=300.0,
+                           idle=300.0)
+    wrote = em_netflash.wrote_bytes(out)
+    if wrote == 0:
+        say(f"The restore did not run — the device said: {out.strip()[:300]}. "
+            f"DO NOT power the device off; try the reflash again.", "error")
+        return
+
+    back = await _shell_run(live, em_netflash.read_back_cmd(good["size"]),
+                            timeout=300.0, idle=300.0)
+    verdict2, got2 = em_netflash.read_back_verdict(back, good["md5"])
+    if verdict2 == "ok":
+        say("The previous image is back and verified — the device is where it "
+            "started, and its next boot is the emOS it is running now. "
+            "Nothing is lost by trying the update again.")
+    else:
+        say(f"The restore did not verify either ({verdict2}: {got2[:120]}). DO "
+            f"NOT power the device off. Ask for the reflash again while it is "
+            f"still up; a cable and TWRP are the fallback.", "error")
+
+
+async def _emos_reflash_steps(live, device_id: str) -> None:
+    """Re-flash a device's emOS image over the network. No USB, no TWRP.
+
+    The sequence, and why it is this one:
+
+      1. Ask the device about itself — base, rollback image, free space.
+      2. Read its own boot image off p10. The kernel and device trees in it
+         are the device's and are reused verbatim; nothing else knows them.
+      3. Build the new image HERE, with the packer the wizard uses. Doing it
+         on the device would mean a second packer in shell, against the one
+         whose byte-exactness is tested.
+      4. Push it to /data, verified.
+      5. Write it, read back exactly as many bytes as were written, compare.
+      6. Reboot.
+
+    **If this leaves a bad image, emOS repairs it without us.** init confirms
+    a boot only when the network comes up and restores boot-good.img after
+    three that were not confirmed. So the worst outcome of a wrong image here
+    is an amber ring and the previous emOS, which is the outcome that makes
+    doing this over the network defensible at all.
+
+    Everything is written to the device log rather than returned, because the
+    caller is a button that returns immediately: a transfer of this size
+    outlives any request somebody is willing to watch.
+    """
+    def say(msg: str, level: str = "info") -> None:
+        log.info(f"[reflash] {device_id}: {msg}")
+        db.log_device(device_id, level, "reflash", msg)
+
+    say("Network reflash requested.")
+
+    # ── 1. What the device says about itself ─────────────────────────────────
+    # `em_netflash.probe_cmd` is the same string the Updates tab sends to
+    # decide whether to offer this at all, and asking it here rather than
+    # keeping a second copy is what stops the panel and the flash it offers
+    # from disagreeing about one device. The copy it replaces read free space
+    # out of `awk '$4'`, which on this device's df layout is the BLOCK SIZE —
+    # so the free-space refusal parsed nothing and had never run on the
+    # hardware the whole feature is for.
+    parsed = em_netflash.parse_probe(
+        await _shell_run(live, em_netflash.probe_cmd(), timeout=30.0))
+    if parsed is None:
+        say("Could not ask the device anything — no shell session. Nothing "
+            "has been written.", "error")
+        return
+    good, free_mb = parsed["good_image"], parsed["free_mb"]
+
+    # ── 2. The device's own boot image ───────────────────────────────────────
+    # The header first, so the length is known before megabytes move.
+    head, why = await em_shell.pull_file(live, em_netflash.BOOT_DEV, 64)
+    if head is None:
+        say(f"Could not read the boot partition header: {why}. Nothing has "
+            f"been written.", "error")
+        return
+
+    # arch is None, not "": it has not been ASKED yet. The sniffer needs the
+    # kernel, and the kernel is the eleven megabytes this check exists to
+    # avoid moving for a device we are going to refuse.
+    verdict = em_netflash.preflight(
+        getattr(live, "base_os", None), good, free_mb, head, None)
+    if verdict is not None:
+        say(verdict.message, "error")
+        return
+
+    length = em_emos_build.boot_image_len(head) or BOOT_PARTITION_BYTES
+    say(f"Reading {length // 1024}KB of the boot partition "
+        f"({'from its header' if length != BOOT_PARTITION_BYTES else 'the whole partition — the header was not readable'}).")
+    reference, why = await em_shell.pull_file(live, em_netflash.BOOT_DEV, length)
+    if reference is None:
+        say(f"Could not read the boot image: {why}. Nothing has been written.",
+            "error")
+        return
+
+    # Asked of the image rather than assumed, and re-run now that the whole
+    # image is here: the architecture sniffer needs the kernel, not the header.
+    arch = em_emos_build.reference_kernel_arch(reference)
+    verdict = em_netflash.preflight(
+        getattr(live, "base_os", None), good, free_mb, reference, arch)
+    if verdict is not None:
+        say(verdict.message, "error")
+        return
+
+    # ── 3. Build ─────────────────────────────────────────────────────────────
+    init_bin, sbin, version, err = await em_emos_ota.fetch_payload(
+        arch, getattr(live, "board", None))
+    if err is not None:
+        say("Could not get an emOS init for this device's kernel from the "
+            "latest release. Nothing has been written.", "error")
+        return
+    # `arch` is NOT passed: build_emos_image reads it off the reference itself,
+    # for the reason split_reference gives — the device's own image is the only
+    # thing that knows. `sbin` is emOS's WiFi userspace, which _fetch_emos_
+    # payload returns populated only for a 32-bit kernel and empty otherwise,
+    # so a FireOS 5 device is not moved off Amazon's working supplicant as a
+    # side effect of an unrelated update.
+    try:
+        built = await asyncio.get_event_loop().run_in_executor(
+            None, em_emos_build.build_emos_image, reference, init_bin, version,
+            "", sbin)
+    except em_emos_build.BuildError as e:
+        say(f"Could not build an image from this device's own boot partition: "
+            f"{e}. Nothing has been written.", "error")
+        return
+    image, want = built["image"], built["md5"]
+    say(f"Built {version} for this device's {arch} kernel "
+        f"({built['size']} bytes, md5 {want}).")
+
+    # ── 4. Push ──────────────────────────────────────────────────────────────
+    # 644: this is data that dd reads, not something anything execs. The
+    # default 755 would work and would also be the only executable boot image
+    # on the device, which is the kind of detail that misleads later.
+    sent = await _stream_file_to_device(live, image, em_netflash.STAGE_IMG,
+                                        mode="644", require_verify=True)
+    if not sent:
+        say(f"Could not stage the image on the device: {sent}. Nothing has "
+            f"been written to the boot partition.", "error")
+        return
+
+    staged = em_netflash.stage_size(
+        await _shell_run(live, em_netflash.stage_size_cmd(), timeout=30.0))
+    if staged != len(image):
+        say(f"The staged image is {staged} bytes where {len(image)} were sent, "
+            f"so it is not what we built. Nothing has been written to the boot "
+            f"partition.", "error")
+        return
+
+    # ── 5. Write, and check the bytes rather than the blocks ─────────────────
+    #
+    # Both writes run with a long `idle`: dd says nothing until it is done, so
+    # the default five-second silence budget would return an empty string
+    # while the device was still writing a boot partition.
+    say("Writing the boot partition.")
+    out = await _shell_run(live, em_netflash.flash_cmd(), timeout=300.0,
+                           idle=300.0)
+    # dd's own account of the write, which used to be discarded. It is the
+    # only thing on this path that can name a cause, and its absence is what
+    # made the first two failures unattributable — the device had said
+    # exactly what was wrong, into a variable nobody read.
+    wrote = em_netflash.wrote_bytes(out)
+    if wrote == 0:
+        say(f"The write did not run — the device said: {out.strip()[:300]}. "
+            f"Nothing has been written to the boot partition.", "error")
+        return
+    if wrote is not None and wrote != len(image):
+        say(f"dd wrote {wrote} bytes of {len(image)}. The device said: "
+            f"{out.strip()[:300]}", "error")
+    elif wrote is None:
+        say(f"dd reported nothing recognisable: {out.strip()[:300]}. Reading "
+            f"the partition back to find out what happened.")
+
+    back = await _shell_run(live, em_netflash.read_back_cmd(len(image)),
+                            timeout=300.0, idle=300.0)
+    verdict, got = em_netflash.read_back_verdict(back, want)
+    if verdict != "ok":
+        await _emos_restore_good(live, device_id, say, verdict, got)
+        return
+    say(f"Verified. Rebooting into {version}; if it cannot reach the network, "
+        f"emOS restores the previous image by itself after three boots.")
+
+    # ── 6. Reboot ────────────────────────────────────────────────────────────
+    # Amazon's /system/bin/reboot cannot reboot an emOS device — it talks to a
+    # property service that is not running and fails with ENOENT naming a
+    # socket. busybox's goes through the syscall.
+    await _shell_run(live, "busybox reboot || reboot", timeout=15.0)
 
 
 def register(app: web.Application) -> None:

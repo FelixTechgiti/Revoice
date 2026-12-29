@@ -75,6 +75,58 @@ errors: dict[str, str] = {}
 # which is the whole problem — so it waits for the next connect.
 supervisor_log_wanted: set[str] = set()
 
+# device_id -> (attempted_version, version_before) for an update whose device
+# did not come back in time. The verdict is OPEN, not failed: it is settled by
+# `settle_pending` the moment the device reconnects, however much later.
+#
+# Guessing at the 90s mark is what this replaces, and it read every SLOW
+# update as a failed one: the answer came from the database, where the
+# version of a device that has not reconnected is by definition the old one.
+# A device that has to boot was measured at 1m57s on 2026-09-10.
+#
+# In memory only, deliberately. A controller restart drops these and the
+# recorded error stays as the last thing anybody knew — which is honest,
+# whereas persisting a pending verdict would resurrect a question about a
+# device that has since been answered by other means.
+pending: dict[str, tuple[str, str]] = {}
+
+
+async def settle_pending(device_id: str, running: str | None) -> None:
+    """
+    Close out an update whose device went quiet, now that it is back.
+
+    The device is the only witness to what happened during those minutes, and
+    it reports its version on the register message — so the answer arrives by
+    itself and this only has to stop guessing before it does.
+    """
+    entry = pending.pop(device_id, None)
+    if entry is None:
+        return
+    attempted, previous = entry
+
+    if running and running != previous:
+        errors.pop(device_id, None)
+        await em_events.push_log(device_id, "info", "controller",
+            f"\u2713 Update confirmed: {running} — the device came back late, "
+            f"not badly.")
+        await em_events.push({
+            "type": "device_updated", "device_id": device_id,
+            "version": running,
+        })
+        return
+
+    # Back on the version it started on: a genuine rollback, learned late.
+    errors[device_id] = (
+        f"auto-rolled back to {running or previous} — new binary failed to start"
+    )
+    await em_events.push_log(device_id, "warn", "controller",
+        f"Device came back on {running or previous} after restarting into "
+        f"{attempted} — the new binary did not start.")
+    await em_events.push({
+        "type": "device_auto_rolled_back", "device_id": device_id,
+        "version": running or previous,
+    })
+
 
 def extract_binary_version(binary: bytes) -> str | None:
     """
@@ -376,14 +428,23 @@ async def _run_update_locked(device_id: str, release: dict,
                                             running, current_ver)
 
             if outcome == "not_back":
+                # The verdict is left OPEN rather than guessed. The device
+                # may simply be slow — 1m57s measured against this 90s
+                # window — or it may be stranded; both look identical from
+                # here. `settle_pending` closes it when the device
+                # reconnects, however long that takes, because the answer
+                # arrives on its own and the only way to get it wrong is to
+                # answer before it does.
+                pending[device_id] = (version, current_ver)
                 errors[device_id] = (
-                    "did not reconnect within 90s of the restart — "
-                    f"last reported {running}"
+                    "no contact 90s after the restart — still waiting; "
+                    f"last seen on {current_ver}"
                 )
                 supervisor_log_wanted.add(device_id)
                 await em_events.push_log(device_id, "warn", "controller",
-                    f"Update to {version}: the device has not reconnected "
-                    f"since the restart (last reported {running})")
+                    f"Device has not come back 90s after restarting into "
+                    f"{version}. It may still return — the outcome will be "
+                    f"recorded when it does.")
                 await em_events.push({
                     "type":      "device_update_failed",
                     "device_id": device_id,

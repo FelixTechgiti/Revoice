@@ -859,7 +859,8 @@ def test_em_api_does_not_spell_the_gate_out_again():
     second copy drifts silently and the symptom is an endpoint that stays
     dead while every panel reports correctly.
     """
-    src = (REPO / "controller/em_api.py").read_text()
+    import apisrc
+    src = apisrc.holding("async def _sync_endpoint_bins")
     body = src[src.index("async def _sync_endpoint_bins"):]
     body = body[:body.index("\n    for k in wanted:")]
     assert "wants_install" in body, \
@@ -932,7 +933,7 @@ def test_every_kind_status_is_actually_taken_off_the_register_message():
 
     Read off the source because the suite cannot import em_controller.
     """
-    src = (REPO / "controller/em_controller.py").read_text()
+    src = (REPO / "controller/em_device.py").read_text()
     for key, k in ebins.KINDS.items():
         assert f'device.{k.status_attr} = msg.get("{k.status_attr}")' in src, (
             f"{key} reads Device.{k.status_attr}, and em_controller never "

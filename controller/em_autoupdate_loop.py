@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+
+import em_events
+from typing import Optional
 import time
 
 import em_autoupdate
@@ -106,7 +109,8 @@ def _auto_update_device_view(row) -> em_autoupdate.DeviceView:
             or cfg.get("sendspinEnabled")
         ),
         firmware_ver=row["firmware_ver"],
-        updating=(device_id in _updates_in_progress or device_id in _updates_queued),
+        updating=(device_id in em_ota.in_progress
+                  or device_id in em_ota.queued),
     )
 
 async def auto_update_loop() -> None:
@@ -175,7 +179,7 @@ async def _auto_update_tick() -> None:
 
     device_id = chosen.device_id
     log.info(f"[api] [{device_id}] auto-update: installing {target}")
-    await _push_log_event(
+    await em_events.push_log(
         device_id, "info", "controller",
         f"Automatic update to {target} started (inside the update window)")
 
@@ -188,12 +192,12 @@ async def _auto_update_tick() -> None:
     if err:
         _auto_update_halted = device_id
         log.warning(f"[api] auto-update halted after {device_id}: {err}")
-        await _push_log_event(
+        await em_events.push_log(
             device_id, "error", "controller",
             f"Automatic update failed — no further devices will be updated "
             f"automatically until the next window: {err}")
     else:
-        await _push_log_event(
+        await em_events.push_log(
             device_id, "info", "controller",
             f"Automatic update to {target} finished")
 

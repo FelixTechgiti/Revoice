@@ -323,6 +323,12 @@ def merge_device(row, boot: dict | None = None) -> dict:
         # The emOS image it runs (schema v30), and whether the newest release
         # is an update for it — decided here so the panel and the endpoint
         # that refuses cannot disagree.
+        # The register-carried version (schema v24): live where the device is
+        # connected, stored otherwise. Separate from emosVersion below, which
+        # is what the ~26s shell probe read — this is the one the fleet list
+        # can afford to ask for.
+        "emosVer":          (getattr(live, "emos_ver", None) if live else None)
+                            or (row["emos_ver"] if "emos_ver" in row.keys() else None),
         "emosVersion":      row["emos_version"],
         "emosLatest":       em_releases.emos_latest_version() or None,
         "emosUpdateAvailable": em_emos_update.update_available(

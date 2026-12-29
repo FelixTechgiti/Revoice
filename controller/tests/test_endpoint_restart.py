@@ -121,7 +121,9 @@ def test_every_outcome_explains_itself():
 import ast
 from pathlib import Path
 
-_API = Path(__file__).resolve().parents[1] / "em_api.py"
+# Die beiden Installationspfade liegen seit dem Sync vom 2026-12-29 in
+# em_routes_fork; der Waechter folgt dem Code, nicht dem Dateinamen.
+_API = Path(__file__).resolve().parents[1] / "em_routes_fork.py"
 
 
 def _installers() -> dict[str, ast.AST]:

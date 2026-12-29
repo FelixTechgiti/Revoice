@@ -94,6 +94,9 @@ import em_platform
 import em_boards
 import em_tcp
 import em_wsclose
+import em_audiostate
+import em_endpoint_bins
+import em_endpoint_names
 import em_eq
 import em_limiter
 import em_mbc
@@ -458,6 +461,18 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
         # device reflashed between FireOS and emOS is the case it has to track.
         if device._base_os:
             em_dbwriter.submit(db.set_device_base_os, device_id, device._base_os)
+        # Which emOS image it booted (schema v24), on the REGISTER message
+        # for base_os's reason: the fleet list needs it, and probing costs a
+        # ~26s shell round trip per device (#255). A falsy value must never
+        # OVERWRITE a stored one — a device that reflashed from emOS to
+        # FireOS has its base_os corrected above, which is what makes the
+        # stale version harmless, while clearing on every FireOS register
+        # would throw away the last known version of a device that is merely
+        # on old firmware today.
+        _ver = msg.get(em_platform.VERSION_REGISTER_KEY) or None
+        device._emos_ver = _ver
+        if _ver:
+            em_dbwriter.submit(db.set_device_emos_ver, device_id, _ver)
         # Which board, for the model HA shows; before the satellite exists.
         if boards := em_boards.record(em_state.boards, device_id, msg.get("board")):
             em_dbwriter.submit(db.set_config, em_boards.CONFIG_KEY, boards)

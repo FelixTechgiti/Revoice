@@ -231,7 +231,7 @@ def _code_only(node: ast.AST) -> str:
 
 
 def test_the_shared_fetcher_asks_the_gate_before_it_asks_github():
-    code = _code_only(_function(_api_tree(), "fetch_firmware"))
+    code = _code_only(_function(_api_tree(), "_github_releases"))
     assert "_gh_gate.blocked_for" in code, (
         "_github_releases makes a request without consulting the hold-off. "
         "The limit is per address, so a poll let through while GitHub is "
@@ -271,7 +271,11 @@ def test_the_dashboard_poll_does_not_reach_github() -> None:
 
 
 def test_the_check_button_can_say_it_was_the_rate_limit():
-    code = _code_only(_function(_api_tree(), "fetch_emos"))
+    # The gate moved into _github_releases with the 2026-12-29 sync, which is
+    # where it belongs: every releases poll goes through that one fetcher, so
+    # a new selector cannot be added without it. fetch_emos reaches the gate
+    # through it rather than asking twice.
+    code = _code_only(_function(_api_tree(), "_github_releases"))
     assert "_gh_gate.blocked_for" in code, (
         "POST /api/releases/check cannot tell a throttle from a missing "
         "release. The dashboard shows its message verbatim in an alert, so "

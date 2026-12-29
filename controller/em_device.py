@@ -107,6 +107,15 @@ class Device:
         # The Sendspin player's status (#89), from sendspin_status and the
         # stats tick; None while the player is off or on firmware without it.
         self.sendspin: dict | None = None
+        # Whether each endpoint's BINARY is on the device, as the register
+        # message reported it — present, a file, executable, its size. A
+        # static property of the boot, and separate from the capability:
+        # the capability says the FIRMWARE can run an endpoint, these say
+        # whether the program is there. None means this device has not
+        # said, which must not be reported as either answer.
+        self.spotify_status: dict | None = None
+        self.airplay_status: dict | None = None
+        self.resolver_status: dict | None = None
         # An outstanding sendspin_token_request, answered by sendspin_token.
         self.sendspin_token_waiter: asyncio.Future | None = None
         # Set from the register message; None on firmware that predates it.
@@ -116,6 +125,7 @@ class Device:
         # old to say — which em_platform resolves to Android, leaving the
         # existing fleet exactly as it was.
         self._base_os: str | None = None
+        self._emos_ver: str | None = None
         # When this device's control socket closed, or None while it is up
         # (#354). A blipped device stays IN the registry for the length of
         # CONTROL_RECONNECT_GRACE_S, because it keeps its HA entities, its
@@ -771,6 +781,26 @@ class Device:
         bypass.
         """
         return "jack_detect" in (self.capabilities or [])
+
+    @property
+    def emos_ver(self):
+        """
+        Which emOS this device booted, or None.
+
+        None on FireOS, where the question is meaningless, and None on
+        firmware too old to report it — and those are told apart by
+        `base_os` beside it rather than by this field. None WITH
+        base_os == "emos" is a device running emOS whose version nobody can
+        see, which the dashboard has to say out loud: an update indicator
+        that reads "nothing waiting" because nobody could look is the exact
+        failure the emOS panel already refuses to commit.
+
+        Static, from the REGISTER message, for base_os's reason. Reading it
+        off the device costs a ~26s shell round trip, which is affordable for
+        a tab somebody opened and impossible for a fleet list — so before
+        this there was no fleet-wide answer at all (#255).
+        """
+        return self._emos_ver
 
     @property
     def link_down(self) -> bool:
