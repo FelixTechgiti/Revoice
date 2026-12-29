@@ -25,10 +25,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
 import os
 import tempfile
-import time
 
 from aiohttp import web
 
@@ -40,9 +38,9 @@ import em_emos_build
 import em_emos_ota
 import em_endpoint_bins
 import em_endpoint_release
-import em_endpoint_restart
 import em_endpoint_sync
-import em_esphome
+# em_esphome is NOT imported here: it imports em_api at module level, so a
+# top-level import is circular. The two call sites import it lazily and say so.
 import em_events
 import em_http
 import em_mdnsscan
@@ -385,7 +383,7 @@ async def _post_endpoint_binary_upload(request: web.Request) -> web.Response:
         # _post_upload_binary re-raises it: swallowing it into a 500 turns a
         # size limit into "an internal error occurred".
         raise
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  the handler's catch-all: every other outcome above is named, and this turns an unforeseen one into a 500 with its text rather than a dropped request
         log.error(f"[api] Endpoint binary upload error: {e}")
         return _error("upload_failed", str(e), 500)
 
@@ -708,7 +706,7 @@ async def _tcp_reachable(host: str, port: int, timeout: float = 2.0):
         writer.close()
         try:
             await writer.wait_closed()
-        except Exception:
+        except Exception:  # noqa: BLE001  closing a socket we are finished with; the probe's verdict is already decided
             pass
         return True
     except ConnectionRefusedError:
@@ -798,7 +796,7 @@ async def _get_device_mdns_scan(request: web.Request) -> web.Response:
         try:
             if not await info.async_request(azc.zeroconf, 2000):
                 continue
-        except Exception:
+        except Exception:  # noqa: BLE001  one unreachable service in a browse is not a failed browse
             continue
         addrs = info.parsed_scoped_addresses() or []
         v4 = next((a for a in addrs if ":" not in a), "")
@@ -807,7 +805,7 @@ async def _get_device_mdns_scan(request: web.Request) -> web.Response:
             try:
                 txt[k.decode() if isinstance(k, bytes) else str(k)] = (
                     v.decode() if isinstance(v, bytes) else ("" if v is None else str(v)))
-            except Exception:
+            except Exception:  # noqa: BLE001  a TXT record this device cannot decode is skipped, not fatal to the scan
                 continue
         key = key_for.get(service_type)
         if key is None:

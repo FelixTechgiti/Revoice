@@ -1944,7 +1944,6 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
   // Logs tab rather than here: it is a wall of iptables and netstat output,
   // which is the right shape for a log and the wrong shape for a panel.
   const [diagBusy, setDiagBusy] = useState(false);
-  const [fetchingSup, setFetchingSup] = useState(false);
   const [pairing, setPairing] = useState(false);
   const [identifying, setIdentifying] = useState(false);
   const [identifyNote, setIdentifyNote] = useState('');
@@ -2167,6 +2166,51 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
       setIdentifyNote(e.error || 'Identify failed');
       setIdentifying(false);
     }
+  }
+
+  async function doNetDiag() {
+    // The other direction. `Network visibility` asks whether the Echo is
+    // HEARD; this asks why nothing can reach it when it is. Both are needed
+    // and they are not the same question: on 2026-09-12 both endpoints were
+    // advertised perfectly and neither accepted a connection, which is the
+    // whole of what was filed as a Spotify discovery bug.
+    //
+    // Result lands in the Logs tab, not here — it is iptables and netstat
+    // output, which is the right shape for a log and the wrong shape for a
+    // panel.
+    setDiagBusy(true);
+    try {
+      const r = await API.post(
+        `/api/devices/${device.device_id}/net_diag`, {});
+      alert(r.empty
+        ? 'The device did not answer. Nothing can be concluded from that — try again.'
+        : 'Collected. See the Logs tab for the result.');
+    } catch(e) {
+      alert(e.error || 'Inbound reachability check failed');
+    }
+    setDiagBusy(false);
+  }
+
+  async function doMdnsScan() {
+    // Ask the CONTROLLER what the network can see of this Echo's streaming
+    // endpoints. It is a second vantage point, and that is the whole point:
+    // every measurement taken ON a device can say the announcements go out
+    // and none of them can say anybody hears them.
+    //
+    // Deliberately NOT gated on device.connected. The browse is passive and
+    // never touches the device, so it still answers while the control link
+    // is down — and that is exactly when it is worth the most, because
+    // "librespot and shairport-sync are still advertising" and "the Echo is
+    // gone" are the two halves of a diagnosis nothing else here separates.
+    setScanning(true);
+    setScan(null);
+    try {
+      setScan(await API.get(
+        `/api/devices/${device.device_id}/mdns_scan?seconds=8`));
+    } catch(e) {
+      setScan({ error: e.error || 'Scan failed' });
+    }
+    setScanning(false);
   }
 
   async function doSupervisorLog() {
@@ -3272,8 +3316,6 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
                 airplay2Capable={!device.connected || !!device.airplay2Capable}
                 deviceBaseOs={device.baseOs}
                 airplayStatus={device.airplayStatus}
-                endpointHealth={device.endpointHealth}
-                endpointHealthCapable={device.endpointHealthCapable}
                 hwEchoRef={device.connected && device.aecRef === 'hw'}
                 hwRefCapable={!device.connected || !!device.aecHwRefCapable}
                 onScopeChange={(id, local) => {
@@ -11909,6 +11951,9 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
                             stockSoundCapable = false,
                             wakeMicCapable = true, board = '', wakeClipPanel = null,
                             sendspinCapable = true, sendspinPanel = null,
+                            spotifyCapable = true, spotifyStatus = null,
+                            airplayCapable = true, airplay2Capable = true,
+                            deviceBaseOs = null, airplayStatus = null,
                             bleConnectCapable = true, blePanel = null,
                             sshPanel = null, overrides = null,
                             androidBluetooth = true }) {
@@ -11932,6 +11977,33 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
   // no per-section switches and every control is live.
   const scoped = Array.isArray(sections);
   const isLocal = id => !scoped || sections.includes(id);
+
+  // Two gates per endpoint, and null is a third answer. The capability says
+  // the FIRMWARE can run one; the status says whether the binary is on the
+  // device. null means we have not heard from this device, which is neither
+  // installed nor missing — an offline Echo must not be told its binary is
+  // absent.
+  const spotifyReady = spotifyStatus === null || spotifyStatus === undefined
+    ? true : !!spotifyStatus.ok;
+  const spotifyWhy = (spotifyStatus && spotifyStatus.reason) || t('cfgNotInstalled');
+  const airplayReady = airplayStatus === null || airplayStatus === undefined
+    ? true : !!airplayStatus.ok;
+  const airplayWhy = (airplayStatus && airplayStatus.reason) || t('cfgNotInstalled');
+  // The AirPlay 2 RECEIVER is a second file and reports in its own block.
+  // Absent means the firmware does not split them, which is firmware without
+  // the capability — refused before this is consulted.
+  //
+  // Computed here rather than in the JSX, with the other derived values: a
+  // multi-line expression inside the markup reads to i18n_untranslated as a
+  // text node, and more to the point this gate decided a setting could never
+  // be turned on and nothing could drive it. See airplay2Gate.
+  const ap2Status = (airplayStatus && airplayStatus.ap2) || null;
+  const ap2Gate = airplay2Gate({
+    airplayCapable, airplay2Capable, baseOs: deviceBaseOs,
+    airplayOn: config.airplayEnabled ?? false,
+    ap2Installed: ap2Status === null ? false : !!ap2Status.ok,
+    stored: config.airplay2Enabled ?? false,
+  });
 
   // Writes are gated by the OWNING SECTION rather than per control. Deriving
   // the section from the key means every existing and future control becomes
@@ -13400,7 +13472,7 @@ function SettingsPanel({ globalConfig, onGlobalConfigChange, onClose, username, 
             <div style={{ fontFamily:"var(--font-sans)", fontSize:'var(--fs-2xl)', color:'var(--text)', fontWeight:600, letterSpacing:'var(--tracking-tight)' }}>Settings</div>
             <CircleButton onClick={onClose} title="Close">×</CircleButton>
           </div>
-          <TabBar tabs={TABS} current={tab} onSelect={setTab} label={t => TAB_LABELS[t]} />
+          <TabBar tabs={TABS} current={tab} onSelect={setTab} label={t => SETTINGS_TAB_LABELS[t]} />
         </div>
 
         {/* Body */}
@@ -14539,12 +14611,23 @@ function App() {
         </div>
       )}
 
-      {/* Summary */}
+      {/* Summary.
+          Counted from `summary` (fleetSummary) rather than re-derived here.
+          Online is the same number either way; Updates is not — this tile
+          used to count `firmware_update` alone, which is #255: emOS updates
+          existed and this number could not see them, so a fleet with three
+          of them read as a fleet with nothing waiting. The server resolves
+          every track (em_updates) and fleetSummary only adds up what it was
+          handed.
+          Pending stays App's own: fleetSummary counts every unapproved row,
+          and a row the wizard made for a device that has not yet dialled in
+          is not asking for anything (#453). */}
       <div className="em-summary" style={{ display: 'flex', gap: 'var(--space-5)', marginBottom: 'var(--space-18)' }}>
         {[
-          ['Online', `${online}/${approved.length}`, online === approved.length ? 'var(--ok)' : 'var(--warn)'],
+          ['Online', `${summary.online}/${summary.approved}`,
+            summary.online === summary.approved ? 'var(--ok)' : 'var(--warn)'],
           ['Active', active, active > 0 ? 'var(--accent)' : 'var(--muted)'],
-          ['Updates', updates, updates > 0 ? 'var(--warn)' : 'var(--muted)'],
+          ['Updates', summary.updates, summary.updates > 0 ? 'var(--warn)' : 'var(--muted)'],
           ['Pending', pending.length, pending.length > 0 ? 'var(--accent-hi)' : 'var(--muted)'],
         ].map(([label, val, c]) => (
           <div key={label} className="em-inset" style={{ flex: 1 }}>
@@ -14658,8 +14741,9 @@ function App() {
 
       {devices.length === 0 && !loadError && !isAdmin && (
         <div style={{ textAlign: 'center', padding: 'var(--space-30) 0', fontFamily: "var(--font-mono)", fontSize: 'var(--fs-base)', color: 'var(--muted)' }}>
-          No devices yet — power on an Revoice device to see it appear here
+          No devices yet — power on a Revoice device to see it appear here
         </div>
+      )}
 
       {loadError && (
         <div style={{ textAlign: 'center', padding: 'var(--space-30) 0', fontFamily: "var(--font-mono)", fontSize: 'var(--fs-base)', color: 'var(--error)' }}>{loadError}</div>

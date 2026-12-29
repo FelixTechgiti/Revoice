@@ -1,7 +1,6 @@
 package spotify
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -30,15 +29,6 @@ func (s *fakeSink) PumpMusic(d []byte) error {
 func (s *fakeSink) EndMusicStream() { s.mu.Lock(); s.ends++; s.mu.Unlock() }
 func (s *fakeSink) DropMusicQueue() {}
 func (s *fakeSink) bytes() int      { s.mu.Lock(); defer s.mu.Unlock(); return len(s.pushed) }
-func (s *fakeSink) samples() []int16 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]int16, len(s.pushed)/2)
-	for i := range out {
-		out[i] = int16(binary.LittleEndian.Uint16(s.pushed[i*2:]))
-	}
-	return out
-}
 
 type fakePlane struct {
 	mu     sync.Mutex

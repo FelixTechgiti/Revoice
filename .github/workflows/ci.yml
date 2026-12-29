@@ -178,18 +178,26 @@ jobs:
         # gap in it looks like nothing. Measured twice on 2026-09-25 — once in
         # CI, once by a session running seven of them by hand and missing the
         # one that mattered.
+        #
+        # Babel is fetched BEFORE the loop rather than in a step of its own,
+        # although only dashboard_globals.test.mjs reads it. It used to have
+        # that step, and the glob then ran it a second time without the
+        # variable, where it fails on a file it was never given — so the step
+        # that proved the dashboard parses was passing beside a loop that
+        # reported the same test broken. Naming the file here to skip it is
+        # what test_ci_runs_every_dashboard_test forbids, and rightly: a list
+        # in this step is how a test stops running. One environment variable
+        # in front of the glob costs a download nothing else needs and leaves
+        # every test run exactly once, by the same line.
         run: |
           set -e
+          curl -sfL -o /tmp/babel.min.js https://cdn.jsdelivr.net/npm/@babel/standalone@7.22.5/babel.min.js
+          echo "ee17810b11af1c9b97ac2d85752b9f73b9ba37d9f50ba6312e0709013ebeec6e  /tmp/babel.min.js" | sha256sum -c -
+          export BABEL_STANDALONE=/tmp/babel.min.js
           for t in controller/tests/*.test.mjs; do
             echo "== $t"
             node "$t"
           done
-
-      - name: Check dashboard.jsx for undefined names
-        run: |
-          curl -sfL -o /tmp/babel.min.js https://cdn.jsdelivr.net/npm/@babel/standalone@7.22.5/babel.min.js
-          echo "ee17810b11af1c9b97ac2d85752b9f73b9ba37d9f50ba6312e0709013ebeec6e  /tmp/babel.min.js" | sha256sum -c -
-          BABEL_STANDALONE=/tmp/babel.min.js node controller/tests/dashboard_globals.test.mjs
       - name: Run forge console tests
         run: node oww_forge/tests/console_log.test.mjs
 
@@ -911,20 +919,24 @@ jobs:
         run: |
           cc -O2 -o /tmp/pathcheck emos/init/pathcheck.c
           /tmp/pathcheck
-      # emOS creates every device node by hand — no devtmpfs on this kernel,
-      # and no ueventd — from numbers read off a running FireOS device. Those
-      # are correct for biscuit and a guess anywhere else, and the failure is
-      # silent at every step: mknod takes whatever numbers it is given, open
-      # on the resulting node succeeds, and event2 is the volume button here
-      # and the touchscreen on checkers. A second board would boot, register,
-      # and have dead buttons.
+      # The block nodes are numbered by hand, and there sysfs cannot help:
+      # /sys/class/block/mmcblk0p16/dev answers "179:16" when the question is
+      # which partition is called userdata. So init reads the GPT and REPORTS
+      # the labels; nothing acts on them yet (#131).
       #
-      # So the numbers come from the kernel's own /sys/class/<cls>/<name>/dev
-      # where it has them, and from the table only where it does not. Both
-      # halves need pinning: not reading sysfs at all looks exactly like sysfs
-      # agreeing with the table, and accepting a malformed attribute produces
-      # a plausible node nothing can open.
-      - name: init takes device numbers from the kernel, not the table
+      # Correctness here is entirely about refusals, and every way of getting
+      # it wrong is invisible off hardware: a stride taken from the spec's 128
+      # rather than from the header walks the array and yields real-looking
+      # names from the wrong entries, a fixed entry-array offset is the same
+      # board-specific assumption this removes, and a half-decoded UTF-16 name
+      # can match something by accident. An absent label costs a field in one
+      # log line; a plausible wrong one is a measurement somebody later trusts
+      # to decide what to write, and p16 is /data.
+      #
+      # The device-number half of this check went with the table it guarded:
+      # mknodes() enumerates /sys/dev/{char,block} now, which devcheck.c
+      # covers.
+      - name: the partition report answers correctly or not at all
         run: |
           cc -O2 -o /tmp/nodecheck emos/init/nodecheck.c
           /tmp/nodecheck

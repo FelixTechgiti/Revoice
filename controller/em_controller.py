@@ -100,7 +100,6 @@ import em_endpoint_names
 import em_eq
 import em_limiter
 import em_mbc
-import em_outchain
 import em_ring_light
 import em_scenes
 import em_turnclock
@@ -738,7 +737,7 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
                 stored["idleEffect"]         = effect
                 await _loop.run_in_executor(
                     None, db.set_device_config, _d.device_id, stored)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001  the ring is already painted; a failed persist costs the colour at the next boot, never this change
                 log.warning(
                     f"[{_d.device_id}] Ring light not persisted: {e}")
             if not (_d.speaking or _d.thinking or _d.listening):

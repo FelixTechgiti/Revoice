@@ -176,7 +176,7 @@ def _leaf_san_names(tls_dir: str) -> tuple[str, ...]:
         san = cert.extensions.get_extension_for_class(
             x509.SubjectAlternativeName).value
         return tuple(san.get_values_for_type(x509.DNSName))
-    except Exception as e:                      # unreadable, no SAN, old shape
+    except Exception as e:  # noqa: BLE001  unreadable, no SAN or an old shape: the caller treats all three as 'cannot tell'  (unreadable, no SAN, old shape)
         log.warning(f"Could not read the SANs of the stored server cert: {e}")
         return ()
 
@@ -268,7 +268,7 @@ def ensure_pki(db_path: str) -> str | None:
                           "it and will retry forever. Re-issuing.")
             try:
                 _reissue_leaf(tls_dir)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001  a leaf that could not be re-issued is the leaf that was working yesterday; keep serving it
                 # A leaf that could not be re-issued is still the leaf that
                 # was working yesterday for some of the fleet. Keep serving
                 # it rather than taking the listener down.

@@ -581,34 +581,14 @@ func retireSupplicant() error {
 	return nil
 }
 
-// reloadConf swaps in a new config and gets the supplicant onto it.
-//
-// On FireOS the conf must be written with WiFi DOWN: on disable,
-// WifiStateMachine saves its in-memory network list back over it, so a conf
-// written while WiFi is up is clobbered and the device silently rejoins the old
-// network (hardware, 2026-07-11).
-//
-// On emOS that dance is wrong. `svc` needs a framework and property service that
-// are absent, so the disable fails and takes the change with it — and nothing
-// else writes the file, so there is no save to lose a write to. Write, then
-// retire the supplicant for init's supervisor to replace, as em-wifi does.
+// reloadConf swaps in a new config and gets the supplicant onto it. Which of
+// the two mechanisms that takes, and why each is the only safe one on its
+// base, is in reload.go.
 func reloadConf(content string) error {
 	if onEmOS() {
-		if err := writeConf(content); err != nil {
-			return err
-		}
-		leaveOnDeinit()
-		return retireSupplicant()
+		return reloadEmOS(content, writeConf, leaveOnDeinit, retireSupplicant)
 	}
-	if err := disableWifi(); err != nil {
-		return err
-	}
-	if err := writeConf(content); err != nil {
-		// Leave WiFi usable rather than down next to a bad conf.
-		_ = enableWifi()
-		return err
-	}
-	return enableWifi()
+	return reloadAndroid(content, writeConf, disableWifi, enableWifi)
 }
 
 func waitFor(what string, timeout time.Duration, cond func() bool) bool {

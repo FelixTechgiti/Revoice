@@ -113,7 +113,13 @@ func NewServer(buttonController buttons.Controller, microphone mic.Microphone, s
 	// Restore persisted mute state before the persist hook is wired, so the
 	// restore itself doesn't rewrite the file. Mute is device-sovereign —
 	// it must come back with or without a controller.
-	if st, ok := loadDeviceState(statePath); ok && st.Muted {
+	//
+	// READ through stateReadPath, WRITE to statePath: the file moved with the
+	// rename, so a device provisioned as EchoMuse still has it in the old
+	// directory, and reading only the new one boots that device UNMUTED with
+	// nothing to say so. The first toggle writes the current path and
+	// migrates it. See internal/devicepaths.
+	if st, ok := loadDeviceState(stateReadPath()); ok && st.Muted {
 		server.mute.RestoreMuted() // ADC only; LEDs painted after init below
 	}
 	latchMuted := internalLed.PrivacyLatch() && server.mute.restoreFromLatch()
@@ -208,6 +214,37 @@ func (s *Server) SetRemoteVolumeArc(enabled bool) {
 	s.remoteVolumeArc.Store(enabled)
 }
 
+// SetVolumeFromAirPlay applies a volume a phone chose on its AirPlay slider,
+// and SHOWS the ring — unlike SetVolume above.
+//
+// The ring is the difference and it is deliberate. A controller command is
+// nobody standing at the device, so lighting the ring reads as a glitch; an
+// AirPlay slider is a person moving a control and watching for the speaker to
+// answer, which is the same thing a button press is. `Set(level, true)` is
+// the path the physical buttons already take.
+//
+// It also marks the volume SEEDED, so the controller's stored startupVolume
+// cannot land on top of it later in the run and undo a change the user just
+// made. That is the same reason SetVolume marks it: whoever moved it last
+// meant it.
+func (s *Server) SetVolumeFromAirPlay(level int) {
+	s.volumeSeeded.Store(true)
+	s.volume.Set(level, true)
+}
+
+// SetVolumeFromSpotify is the same thing for Spotify Connect's slider, and it
+// is a separate method rather than a shared one so the two remain
+// independently greppable — the volume path is where a wrong caller is
+// hardest to notice, because the symptom is a level rather than an error.
+//
+// Both mark the volume SEEDED: somebody has just set it deliberately, so the
+// controller's stored startupVolume must not land on top of that at the next
+// config push. Same reason as AirPlay's.
+func (s *Server) SetVolumeFromSpotify(level int) {
+	s.volumeSeeded.Store(true)
+	s.volume.Set(level, true)
+}
+
 // SeedVolume restores the controller's stored startupVolume — the source of
 // truth for volume, kept current by the volume_state echo — on the first
 // config push of each run. Applying it on *every* push would race a live
@@ -265,6 +302,15 @@ func (s *Server) MuteToggle() {
 // SetMuteChangeCallback wires a callback invoked when mute state changes.
 func (s *Server) SetMuteChangeCallback(cb func(muted bool)) {
 	s.mute.SetOnMuteChange(cb)
+}
+
+// MuteFromController mutes the microphone on a request that arrived over the
+// network. One-way by design — there is no UnmuteFromController, and adding
+// one would defeat the point: only the physical button gives the microphone
+// back. See the mute_set case in internal/client/control.go, and
+// mute.MuteOnly for the other two enforcements.
+func (s *Server) MuteFromController() {
+	s.mute.MuteOnly()
 }
 
 // IsMuted returns true when the mic is muted — used to block dot button.

@@ -939,7 +939,7 @@ only management path is that radio removes the means of putting it back. That
 is not two additions at one spot, it is two opposed answers, and the fork's
 carries a documented safety argument that upstream's does not address.
 
-So `wifi.go` stays the fork's, and upstream's `wifi_test.go` went with it: it
+So `wifi.go` stayed the fork's, and upstream's `wifi_test.go` went with it: it
 tests `androidConf`/`emosConf`/`baseOS`, which are that version's structure.
 **What was given up is real and should be re-decided rather than re-discovered**
 — upstream also omits the WPS/P2P block on emOS, which this fork still emits.
@@ -949,6 +949,40 @@ same QUESTION, not whether they touched the same lines. Upstream naming its own
 missing tier is what made the first one a graft; the fork's comment arguing
 against upstream's mechanism by name is what made the second one a decision
 somebody has to take.
+
+### And the WiFi decision was re-taken the other way on 2026-12-29
+
+**The sync of 2026-12-29 brought upstream's retire-and-respawn reload again,
+and this time it is the one kept** — on evidence that was already in this
+repository when the first decision was made and that nobody had looked for.
+
+The fork's objection was that killing the supplicant on a device whose only
+management path is that radio removes the means of putting it back. It does
+not: **init is the supervisor, not the control socket.** `net_main` in
+`emos/init/init.c` respawns wpa_supplicant within one 5s turn whenever it is
+gone, and `wifi_undo` — init's own three-minute rollback — already SIGTERMs it
+to put the previous conf back. And `emos/device/em-wifi`, the emOS WiFi tool
+this project ships, has done exactly upstream's thing all along: set the
+deinit flag, `killall wpa_supplicant`, wait for an address. Two mechanisms for
+one job, disagreeing, was the real hazard.
+
+Upstream's also carries a fix the `wpa_cli disconnect` path never needed and
+could not have: the MT8163 driver reports WoWLAN as enabled, so hostap skips
+the deauth at deinit and leaves the old link and its PTK in the firmware, and
+the NEXT supplicant has its PTK refused for minutes.
+
+`reload.go` is now the two bodies and the ORDER each needs —
+`reloadAndroid` writes with the radio down, `reloadEmOS` writes BEFORE it
+retires, because init reads the conf as it finds it — with the steps injected
+so both orders are pinned by test on a host with no radio.
+
+**The part worth keeping is how the re-decision was forced.** Nothing read the
+old entry and disagreed with it: the merge took upstream's `reloadConf`,
+`pickSupplicant` and `reloadWith` lost their only caller, and `staticcheck`'s
+U1000 reported six unused symbols in one file. A dead function is what a
+silently reversed decision looks like from the outside — **so an unused-code
+finding in a file this documentation argues about is a decision to re-take,
+not a tidy-up.**
 
 ## A discard armed for a stream that never ends is silent, permanent, and looks healthy
 

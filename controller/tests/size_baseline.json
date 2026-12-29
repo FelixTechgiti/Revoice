@@ -21,7 +21,7 @@
   "em_routes_fork._emos_reflash_steps": 164,
   "em_routes_fork._get_device_mdns_scan": 175,
   "em_routes_provision._post_provision_emos_image": 157,
-  "em_scenes.resolve": 203,
+  "em_scenes.resolve": 209,
   "em_shell.stream_file": 237,
   "em_turn.run_voice_locked": 421,
   "em_wake_listen._stream_listen": 662

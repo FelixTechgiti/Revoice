@@ -160,7 +160,6 @@ def test_channel_version_is_independent_of_ga():
     """
     ea_before = (EA_PATH / "config.yaml").read_text()
     generated = sync_channels.generate(sync_channels.EA)["config.yaml"]
-    import re
     got = re.search(r'^version:\s*"(.*)"', generated, re.M).group(1)
     want = re.search(r'^version:\s*"(.*)"', ea_before, re.M).group(1)
     assert got == want, "sync_channels must preserve the channel's own version"

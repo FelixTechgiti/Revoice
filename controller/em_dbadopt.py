@@ -136,7 +136,7 @@ def count_devices(path: Path) -> int:
             # to adopt, never make it overwrite something.
             row = conn.execute("SELECT COUNT(*) FROM devices").fetchone()
         return int(row[0]) if row else 0
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  any failure to read the row count means 'cannot tell', which the caller treats as 0 and refuses to adopt on
         log.info(f"could not count devices in {path.name}: {e}")
         return 0
     finally:
@@ -145,7 +145,7 @@ def count_devices(path: Path) -> int:
                 # Fold the WAL into the main file so the move below carries
                 # everything even if a sidecar is lost.
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except Exception:
+            except Exception:  # noqa: BLE001  the checkpoint is best effort; the move below carries the sidecars either way
                 pass
             conn.close()
 
@@ -166,7 +166,7 @@ def count_turns(path: Path) -> int:
         conn = sqlite3.connect(str(path))
         row = conn.execute("SELECT COUNT(*) FROM turns").fetchone()
         return int(row[0]) if row else 0
-    except Exception:
+    except Exception:  # noqa: BLE001  as above — an unreadable count is 0, which only ever makes adoption less likely
         return 0
     finally:
         if conn is not None:
@@ -229,7 +229,7 @@ def adopt_if_needed(db_path: str) -> str | None:
         _move(legacy, target)
         log.warning(f"[dbadopt] {d.reason}: {legacy.name} → {target.name}")
         return d.reason
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  the adoption is optional; failing it starts on the configured database rather than refusing to boot
         log.error(f"[dbadopt] could not adopt a previous database ({e}) — "
                   f"starting on the configured one")
         return None

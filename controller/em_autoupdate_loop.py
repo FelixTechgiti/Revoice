@@ -136,7 +136,7 @@ async def auto_update_loop() -> None:
             await _auto_update_tick()
         except asyncio.CancelledError:
             raise
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001  one bad tick must not end the loop; the next window retries
             log.error(f"[api] Auto-update tick failed: {e}")
         await asyncio.sleep(AUTO_UPDATE_TICK_S)
 

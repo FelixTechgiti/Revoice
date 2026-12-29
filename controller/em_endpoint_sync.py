@@ -308,7 +308,7 @@ async def _ask_endpoint_restart(live, kind: str) -> bool | None:
         log.warning(f"[api] [{live.device_id}] endpoint_restart({kind}) "
                     f"went unanswered")
         return None
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  the device's answer is advisory; no answer is reported as None rather than raised
         log.warning(f"[api] [{live.device_id}] endpoint_restart({kind}) "
                     f"failed: {e}")
         return None
@@ -345,7 +345,7 @@ async def _sync_endpoint_bins(live, device_id: str) -> None:
 
     try:
         await _refresh_endpoint_store()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  a store that could not be refreshed is the store it was, which is very often right
         # A store that could not be refreshed is a store with whatever it had
         # before, which is very often the right binary already. Carry on.
         log.warning(f"[api] endpoint store refresh failed ({e}) — using what "

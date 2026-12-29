@@ -94,7 +94,7 @@ async def with_label(device_id: str, effective: dict) -> dict:
         row = await asyncio.get_event_loop().run_in_executor(
             None, db.get_device, device_id
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  a label that cannot be read leaves the device's default name, never a failed push
         # A label that cannot be read is a name left at the device's default,
         # which is the serial — mildly ugly in a picker. Letting it raise
         # would instead abandon the whole config push, so every OTHER setting

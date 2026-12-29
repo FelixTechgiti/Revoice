@@ -12,6 +12,7 @@ here: OTA, payload syncs, wake word assets, credentials, the emOS update.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import logging
 import posixpath as _posixpath
@@ -646,7 +647,7 @@ async def pull_range(ws, path: str, offset: int, length: int,
         return None, "the device returned nothing for that range"
     try:
         raw = base64.b64decode(b64, validate=True)
-    except Exception:
+    except Exception:  # noqa: BLE001  b64decode raises several types for the same answer: the body is not base64
         return None, "what came back was not valid base64"
     if len(raw) != length:
         return None, f"expected {length} bytes, got {len(raw)}"
@@ -680,7 +681,7 @@ async def pull_file(live, path: str, length: int):
     device_id = live.device_id
     try:
         ws = await get_ws(live)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  no shell plane is a refusal with a reason, not an error for the caller to handle
         return None, f"could not open a shell session ({e})"
     try:
         out = []

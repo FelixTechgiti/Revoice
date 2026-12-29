@@ -20,7 +20,16 @@ resolve(config) returns everything em_controller's LED helpers need:
   spin_frame  — fn(pos) -> list of 12 {id,r,g,b} dicts for spinner frame N
 """
 
+from typing import Any
+
 import em_turnclock
+
+# A scene is genuinely heterogeneous — colour tuples, a bool, a list of
+# tuples — so mypy infers `object` for a scene literal and then refuses every
+# read of it. Typing the values narrowly would mean a TypedDict per preset
+# shape, which is more structure than four presets and one custom branch are
+# worth.
+Scene = dict[str, Any]
 
 NUM_LEDS = 12
 
@@ -64,7 +73,7 @@ _RAINBOW = [_hsv(i * 360 / NUM_LEDS, 1.0, 0.75) for i in range(NUM_LEDS)]
 # Each preset: listening palette (12 triples), spinner head/trail colours,
 # and rotate=True to spin the listening palette itself instead of a
 # head+trail dot (pride's rotating rainbow).
-_PRESETS = {
+_PRESETS: dict[str, Scene] = {
     "standard": {
         "listening":  _solid(0, 180, 0),
         "spin_head":  (0, 200, 0),
@@ -183,7 +192,7 @@ def resolve(config: dict) -> dict:
     if name == "custom":
         listen = _hex_to_rgb(config.get("ledListenColor"), (0, 180, 0))
         think  = _hex_to_rgb(config.get("ledThinkColor"), (0, 200, 0))
-        preset = {
+        preset: Scene = {  # see Scene: untyped, every read below is `object`
             "listening":  _solid(*listen),
             "spin_head":  think,
             "spin_trail": tuple(c // 3 for c in think),
@@ -376,6 +385,12 @@ def resolve(config: dict) -> dict:
             "pattern": "solid", "colors": outcome_colors,
             "ttlSec": 1,
         },
+        # The ring turns while an OTA runs (#38). em_ota reads it by this
+        # name; it was built above and not returned, so _leds_updating found
+        # nothing and the ring stayed dark for the whole transfer — which is
+        # the exact ambiguity this scene exists to remove, since a dark ring
+        # is also what a device that has died again looks like.
+        "update_anim":    update_anim,
     }
 
 

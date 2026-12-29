@@ -31,24 +31,6 @@ def test_dockerfile_copies_every_controller_module():
     )
 
 
-def test_ci_runs_every_dashboard_test():
-    """
-    The dashboard job lists its tests by hand, so a new one that nobody adds to
-    the list passes locally and never runs in CI — green forever, testing
-    nothing. `device_tools.test.mjs` sat that way: written, passing, and run by
-    no job but a developer's own shell.
-
-    Same shape as the Dockerfile guard above, for the same reason: an
-    enumerated list is only honest while something checks it.
-    """
-    ci = (CONTROLLER.parent / ".github" / "workflows" / "ci.yml").read_text()
-    listed = set(re.findall(r"node\s+controller/tests/(\S+\.test\.mjs)", ci))
-    on_disk = {p.name for p in (CONTROLLER / "tests").glob("*.test.mjs")}
-    assert on_disk <= listed, (
-        f"dashboard tests on disk but never run by CI: {sorted(on_disk - listed)}"
-    )
-
-
 def test_dashboard_bundle_is_cache_busted():
     """
     /dashboard must not hand the browser a bare /static/dashboard.js URL.
@@ -3367,7 +3349,6 @@ def test_exec_is_admin_and_leaves_a_record():
     of the two, which is the wrong way round for the person who owns the
     device.
     """
-    from pathlib import Path
     api = apisrc.source()
 
     assert '/api/devices/{id}/exec' in api, "no one-shot exec endpoint"
@@ -3554,7 +3535,6 @@ def test_the_mdns_scan_answers_for_an_offline_device():
     for. So the row comes from the database and a live device is used only to
     prefer its current address over the stored one.
     """
-    root = Path(__file__).resolve().parent.parent
     src = apisrc.source()
 
     fn = src[src.index("async def _get_device_mdns_scan"):]

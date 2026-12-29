@@ -13,7 +13,6 @@ dashboard with the data one filename away.
 
 import sqlite3
 
-import pytest
 
 import em_dbadopt as a
 

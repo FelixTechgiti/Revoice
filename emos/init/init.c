@@ -234,95 +234,6 @@ static int mknodes(void)
     return made;
 }
 
-/* The sysfs class a /dev path belongs to, or NULL for a node whose numbers
- * sysfs cannot answer for at this point in the boot.
- *
- * Derived from the path rather than stored as a column in the table above,
- * because that table is fifty rows and a per-row field is fifty places to get
- * one wrong. The mapping is a fact about Linux — `/dev/snd` is `sound`,
- * `/dev/input` is `input` — not a decision taken per device.
- *
- * The MediaTek combo chrdevs return NULL and keep their compiled-in numbers on
- * purpose: three of the four do not exist until `wmt_loader` has detected the
- * chip, which has not happened yet, so there is nothing in sysfs to read.
- */
-static const char *sysfs_class(const char *path)
-{
-    if (!strncmp(path, "/dev/input/", 11)) return "input";
-    if (!strncmp(path, "/dev/snd/",   9))  return "sound";
-    return NULL;
-}
-
-/* Read `<major>:<minor>` out of /sys/class/<cls>/<name>/dev. Returns 0 on
- * success, -1 when the answer is missing or not a pair of numbers.
- *
- * **This is the kernel's own answer, and it outranks the table**: the numbers
- * up there were read off a running FireOS device and are an enumeration
- * accident, correct for biscuit and a guess anywhere else. `event2` is the
- * volume button here and the touchscreen on checkers, and opening the wrong
- * node SUCCEEDS — it just leaves the buttons dead, which is the failure this
- * whole rule exists to prevent.
- *
- * `sysroot` is a parameter rather than a constant so the off-target check can
- * point it at a directory it is allowed to create, the same way tmoutcheck
- * and pathcheck redirect their records.
- *
- * Strict parsing, and the refusals are the point rather than pedantry: a major
- * of 0 is reserved and would produce a node that exists and cannot be opened,
- * which is indistinguishable from a driver that failed to load. Anything this
- * cannot read leaves the caller on the table entry, so the worst case is the
- * behaviour that shipped.
- */
-static int read_devnum(const char *sysroot, const char *cls, const char *name,
-                       int *major, int *minor)
-{
-    char p[256];
-    snprintf(p, sizeof p, "%s/class/%s/%s/dev", sysroot, cls, name);
-    int fd = open(p, O_RDONLY);
-    if (fd < 0)
-        return -1;
-    char b[64];
-    int n = (int)read(fd, b, sizeof b - 1);
-    close(fd);
-    if (n <= 0)
-        return -1;
-    b[n] = 0;
-
-    int maj = 0, min = 0, digits = 0, seen_colon = 0;
-    for (int i = 0; i < n; i++) {
-        if (b[i] >= '0' && b[i] <= '9') {
-            int *v = seen_colon ? &min : &maj;
-            if (*v > 100000)            /* far past any real dev number */
-                return -1;
-            *v = *v * 10 + (b[i] - '0');
-            digits++;
-        } else if (b[i] == ':' && !seen_colon && digits > 0) {
-            seen_colon = 1;
-            digits = 0;
-        } else if (b[i] == '\n' || b[i] == '\r') {
-            break;                      /* the trailing newline sysfs writes */
-        } else {
-            return -1;                  /* anything else is not a dev number */
-        }
-    }
-    if (!seen_colon || digits == 0 || maj == 0)
-        return -1;
-
-    *major = maj;
-    *minor = min;
-    return 0;
-}
-
-/* The name a sysfs class entry is filed under: the last path component.
- * Written out rather than using basename(), whose POSIX form may modify its
- * argument and whose GNU form needs _GNU_SOURCE — neither is worth importing
- * for four lines. */
-static const char *node_name(const char *path)
-{
-    const char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
-
 /* ── Reading the partition table, to REPORT and nothing else ────────────────
  *
  * The four block nodes below are created from compiled-in partition NUMBERS,
@@ -2821,8 +2732,10 @@ static void dnsproxy_serve(int fd)
             }
         }
         if (count <= 0) {
-            write(fd, "501 ", 4);
-            write(fd, "0\0\0\0", 4);
+            /* Best effort: the connection is being dropped either way, and a
+             * client that has already gone cannot be told it got nothing. */
+            (void)!write(fd, "501 ", 4);
+            (void)!write(fd, "0\0\0\0", 4);
             return;
         }
         hostent_send(fd, g.name, addrs, count);
@@ -2844,8 +2757,9 @@ static void dnsproxy_serve(int fd)
     }
 
     if (count <= 0) {
-        write(fd, "501 ", 4);
-        write(fd, "0\0\0\0", 4);
+        /* Best effort, as above. */
+        (void)!write(fd, "501 ", 4);
+        (void)!write(fd, "0\0\0\0", 4);
         return;
     }
 
@@ -2868,7 +2782,9 @@ static void dnsproxy_serve(int fd)
 
     unsigned char end[4];
     be32(end, 0);
-    write(fd, end, 4);
+    /* The terminator, and the last thing this connection carries: there is
+     * nothing left to abandon if it does not land. */
+    (void)!write(fd, end, 4);
 }
 
 /* Bind the socket bionic looks for. */
@@ -4111,8 +4027,29 @@ int main(int argc, char **argv)
     mount("devpts", "/dev/pts", "devpts", 0, NULL);
 
     note("EM64-INIT-OK acm-console\n");
-    note("stage=mounts done devtmpfs_rc=%d nodes=%d tty=%d\n", dtr, nodes,
-         access(TTY, F_OK));
+
+    /* What the partition table calls the four partitions this file numbers by
+     * hand. REPORT ONLY — nothing below reads these, and the block nodes are
+     * untouched. It is the measurement #131 needs before anything acts on it,
+     * and it is asked in the direction that needs no guess: not "which
+     * partition is userdata", which would need the label, but "what is
+     * partition 16 called", which needs nothing. See gpt_labels().
+     *
+     * It rode the mounts line when the nodes came from a compiled-in table,
+     * and it still rides it now that they come from sysfs: the boot trail is
+     * a fixed-size buffer rewritten in place, so a line of its own costs the
+     * tail of the previous boot. `-` rather than an empty field, so a label
+     * that could not be read is visibly absent instead of looking like a
+     * formatting slip. */
+    static const int gpt_want[] = { 10, 13, 15, 16 };
+    char gpt_lbl[4][GPT_LABEL_MAX];
+    int gpt_n = gpt_labels("/dev/block/mmcblk0", gpt_want, gpt_lbl, 4);
+
+    note("stage=mounts done devtmpfs_rc=%d nodes=%d tty=%d "
+         "gpt=%d p10=%s p13=%s p15=%s p16=%s\n", dtr, nodes,
+         access(TTY, F_OK), gpt_n,
+         gpt_lbl[0][0] ? gpt_lbl[0] : "-", gpt_lbl[1][0] ? gpt_lbl[1] : "-",
+         gpt_lbl[2][0] ? gpt_lbl[2] : "-", gpt_lbl[3][0] ? gpt_lbl[3] : "-");
     led_claim();
     led_step();                                  /* 1: mounts and device nodes */
 

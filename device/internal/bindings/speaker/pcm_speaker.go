@@ -23,8 +23,6 @@ import (
 	"github.com/Binozo/GoTinyAlsa/pkg/tinyalsa"
 )
 
-const periodSize = 2048
-
 // The hardware tier: what ALSA holds ahead of the DAC. It is sized ONLY for
 // this loop's scheduling lateness — WiFi is the deep queue's job — and every
 // frame of it is latency a duck cannot touch, since ducking happens as audio
@@ -59,15 +57,6 @@ const monoPeriodBytes = periodSize * 2 // 4096
 // within the first half of playback.
 const audioChanDepth = 128
 
-// primePeriods — playback holds on silence until this many periods are
-// queued (or the stream's EOS has arrived, for clips shorter than the
-// prime). Protects the opening seconds of playback, when the sender's
-// lead is still ~zero and a single WiFi stall used to stutter. 24 periods
-// ≈ 1s of audio ≈ ~0.5s added start latency at 2× realtime delivery
-// (accepted trade, 2026-07-14). The controller's post-playback drain
-// sleep allows for the delayed start (SPEAKER_PRIME_SECONDS).
-const primePeriods = 24
-
 var silencePeriod = make([]byte, periodBytes)
 
 type PcmSpeaker struct {
@@ -99,6 +88,22 @@ type PcmSpeaker struct {
 	// deadCh is closed by silenceLoop on any exit so a pump call can return
 	// an error rather than block indefinitely waiting for a dead consumer.
 	deadCh chan struct{}
+
+	// musicPrime is how many periods the MUSIC plane fills before playback
+	// starts, set from the plane's current owner (SetMusicPrime). Atomic
+	// because it is written from the control plane and read by the ALSA
+	// goroutine every period. The voice plane keeps primePeriods
+	// unconditionally — TTS always comes from the controller.
+	musicPrime atomic.Int32
+
+	// ready reports that Init has opened the PCM and silenceLoop is running.
+	// Until then the pumps refuse rather than queue: a period handed to an
+	// audioStream whose consumer does not exist yet fills the 128-period
+	// channel and then BLOCKS the data plane's read goroutine, which is the
+	// same head-of-line stall that stops the device answering keepalives.
+	// Refusing costs the first few periods of whatever was playing; blocking
+	// costs the connection.
+	ready atomic.Bool
 
 	// Two independent playback planes, mixed at the ALSA write.
 	//
@@ -296,7 +301,28 @@ func (p *PcmSpeaker) OnPlaybackStart(cb func()) {
 	p.statsMu.Unlock()
 }
 
-func NewPcmSpeaker(echoTap func([]byte), levelTap func(rms float64)) (*PcmSpeaker, error) {
+// NewPcmSpeaker builds the speaker and RETURNS IMMEDIATELY. The ALSA open
+// happens on its own goroutine and retries until it succeeds.
+//
+// It returns no error, and that is the design rather than an oversight.
+// main() initialises the speaker before mDNS, the control client, the buttons
+// and the LEDs, so for as long as this call could block or fail the whole
+// device was gated on Android handing back one PCM device: with a plug in the
+// jack after an OTA restart, mediaserver keeps it, and the Dot went completely
+// dark — no registration, no wake word, not even the orange no-controller
+// pulse, because the code that paints it is never reached. Measured twice on
+// 2026-09-10; a power cycle was the only recovery. The nudge inside waitFree
+// makes that race one we usually win, and this makes losing it cost the audio
+// instead of the device.
+//
+// Until the open succeeds the speaker is NOT READY: pumps are refused with an
+// error rather than queued, so nothing blocks on a consumer that does not
+// exist yet, and everything that does not touch the PCM — the jack routing,
+// the mute, the LED ring, the buttons — works throughout.
+//
+// Init's own failures are reported through `problems` and the stats tick, so
+// nothing is swallowed by dropping the error return.
+func NewPcmSpeaker(echoTap func([]byte), levelTap func(rms float64)) *PcmSpeaker {
 	s := &PcmSpeaker{
 		stopCh:        make(chan struct{}),
 		deadCh:        make(chan struct{}),
@@ -318,10 +344,17 @@ func NewPcmSpeaker(echoTap func([]byte), levelTap func(rms float64)) (*PcmSpeake
 	s.mixer.SetGainImmediate(unityGain)
 	s.response.setDB(0)
 	s.response.cur = 1
-	if err := s.Init(); err != nil {
-		return nil, err
-	}
-	return s, nil
+	// The controller's depth until something says otherwise: a device that
+	// has never been told who owns the plane must not start with the shallow
+	// buffer, because the one producer it is certain to meet is the
+	// controller's own 0x04 stream over WiFi.
+	s.musicPrime.Store(primePeriods)
+	go func() {
+		if retryOpen(s.Init, s.stopCh, speakerRetryInterval, speakerRetryMax) {
+			s.ready.Store(true)
+		}
+	}()
+	return s
 }
 
 func (p *PcmSpeaker) Init() error {
@@ -609,7 +642,7 @@ func (p *PcmSpeaker) silenceLoop() {
 		} else if p.voice.playing.Load() {
 			p.report(p.voice.drained(), "voice")
 		}
-		if p.music.ready(primePeriods) {
+		if p.music.ready(int(p.musicPrime.Load())) {
 			music, _ = p.music.take()
 		} else if p.music.playing.Load() {
 			p.report(p.music.drained(), "music")
@@ -844,6 +877,9 @@ func toStereo(data []byte) []byte {
 // consumed a slot (rate-limiting to playback speed), or returns an error if
 // that loop has died — preventing an infinite block on a dead consumer.
 func (p *PcmSpeaker) PumpPeriod(data []byte) error {
+	if !p.ready.Load() {
+		return errSpeakerNotReady
+	}
 	_, err := p.voice.pump(toStereo(data), len(data))
 	return err
 }
@@ -853,8 +889,35 @@ func (p *PcmSpeaker) PumpPeriod(data []byte) error {
 // discard semantics, not a lesser one — but kept separate so a voice turn
 // can duck it rather than stopping it.
 func (p *PcmSpeaker) PumpMusic(data []byte) error {
+	if !p.ready.Load() {
+		return errSpeakerNotReady
+	}
 	_, err := p.music.pump(toStereo(data), len(data))
 	return err
+}
+
+// errSpeakerNotReady is what a pump gets before the ALSA open has succeeded.
+// Named rather than a bare nil-drop so a caller logging it says WHY nothing
+// played, which is the difference between a diagnosable silence and a device
+// that appears to work.
+var errSpeakerNotReady = errors.New("speaker not open yet")
+
+// SetMusicPrime sets how deep the music plane fills before playback starts.
+//
+// Called on every music-plane handover, from the one observer that sees them
+// (cmd/server.go). A device-local producer has no WiFi hop in front of this
+// buffer, so the cushion that protects a controller stream is permanent
+// latency for it — see MusicPrimeFor.
+//
+// It takes effect on the NEXT stream rather than the current one, which is
+// correct and worth stating: `ready` consults it only while `playing` is
+// false, so a handover cannot re-gate audio that is already flowing. A source
+// that took the plane mid-track keeps the depth it primed at until it drains.
+func (p *PcmSpeaker) SetMusicPrime(periods int) {
+	if periods < 1 {
+		periods = 1
+	}
+	p.musicPrime.Store(int32(periods))
 }
 
 // SetDuck sets the gain applied to music while it plays under voice, in dB of
@@ -996,12 +1059,36 @@ func (p *PcmSpeaker) AbandonStreams(linkLost time.Time) {
 // click/pop than it saves.
 func (p *PcmSpeaker) Flush() { p.voice.flush() }
 
-// FlushMusic stops music the same way. This is now reserved for the user
-// GENUINELY stopping or pausing playback: a voice turn ducks instead, which
-// is the whole point of holding the two planes apart. Flushing here would
-// throw away the buffered audio that makes ducking instant, and on a
-// non-seekable stream that audio cannot be recovered.
+// FlushMusic stops music the same way, for the CONTROLLER's stream and only
+// that one. This is reserved for the user GENUINELY stopping or pausing
+// playback: a voice turn ducks instead, which is the whole point of holding
+// the two planes apart. Flushing here would throw away the buffered audio
+// that makes ducking instant, and on a non-seekable stream that audio cannot
+// be recovered.
+//
+// **The controller is the one music producer that sends an end-of-stream**
+// (0x05, see client/data.go), which is what clears the discard this arms.
+// Every local producer must use DropMusicQueue instead — see audioStream's
+// dropQueue for what happens when one does not.
 func (p *PcmSpeaker) FlushMusic() { p.music.flush() }
+
+// DropMusicQueue throws away what is queued for a producer that will never
+// announce an end of stream — librespot and shairport-sync write to a pipe
+// and simply stop, and Sendspin's seek continues the same stream rather than
+// ending it.
+//
+// It also REPAIRS a channel left discarding by an earlier flush, which is why
+// the music plane's handover calls it: whatever the previous owner armed, the
+// next owner's audio is not the remainder it was armed for.
+func (p *PcmSpeaker) DropMusicQueue() { p.music.dropQueue() }
+
+// AllowMusic lifts a discard left by a previous owner, and does nothing else.
+//
+// For the music plane's handover. See audioStream.clearDiscard for why this is
+// not DropMusicQueue: that one also marks an end of stream, and doing so on
+// every handover re-arms the prime gate, so the incoming source waits for the
+// buffer to refill before anything is heard.
+func (p *PcmSpeaker) AllowMusic() { p.music.clearDiscard() }
 
 // SetVolume sets the playback volume as a device level (0..127, 0.5dB per
 // step, unity at 127). Takes effect from the next period, ramped across it.

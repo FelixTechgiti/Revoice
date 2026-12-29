@@ -10,10 +10,5 @@
 1	controller/em_escrow.py	index
 1	controller/em_health.py	arg-type
 1	controller/em_listen.py	misc
-1	controller/em_scenes.py	arg-type
-1	controller/em_scenes.py	assignment
-4	controller/em_scenes.py	attr-defined
-4	controller/em_scenes.py	call-overload
-1	controller/em_scenes.py	index
 1	controller/em_shadow.py	operator
 1	controller/em_wsclose.py	arg-type

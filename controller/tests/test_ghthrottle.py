@@ -191,7 +191,6 @@ def test_a_failure_never_waits_longer_than_the_interval_itself():
 # that, and it is the whole bug.
 
 import ast
-import textwrap
 
 # Seit dem Upstream-Sync vom 2026-12-29 wohnt das Release-Polling in
 # em_releases, nicht mehr in em_api: upstream hat die Datei von 9250 auf

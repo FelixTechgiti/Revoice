@@ -10,7 +10,6 @@ to call the speaker, so that is the whole fault, and it had been rendering as
 success for weeks.
 """
 
-import os
 import re
 
 import em_netdiag

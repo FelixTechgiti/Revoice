@@ -3413,7 +3413,7 @@ def update_device_audio_state(device_id: str, active: bool, source: str) -> None
     try:
         for m in satellite._audio_state_msgs():
             satellite._send_one(m)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  a push to a satellite that went away; the state is re-sent on its next connect
         log.debug(f"[{device_id}] audio state push failed: {e}")
 
 
@@ -3440,7 +3440,7 @@ def update_device_ring(device_id: str, idle_ring: str, brightness: int,
         return
     try:
         satellite._send_one(satellite._light_state_msg())
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  as above — the ring's resting state is re-sent on reconnect
         log.debug(f"[esphome.{device_id[-8:]}] ring state push failed: {e}")
 
 

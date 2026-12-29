@@ -85,8 +85,8 @@ KINDS: dict[str, str] = {
     # The eighth output-chain key, device-only: the controller is never told
     # the plug position, so its own chain cannot honour it (#231).
     "bassGuardJackBypass": BOOL,
-    # The endpoints the device runs itself.
-    "sendspinEnabled": BOOL,
+    # The endpoints the device runs itself. sendspinEnabled is typed above,
+    # beside sendspinUnpaired.
     "spotifyEnabled": BOOL,
     "spotifyName": STR,
     "spotifyVolumeControl": BOOL,

@@ -267,27 +267,6 @@ DEFAULT_DEVICE_CONFIG = {
     # Android Bluetooth stack on the device (required — /dev/stpbt is
     # single-owner) and brings up a second ESPHome listener + mDNS entry.
     "bleProxyEnabled":  False,
-    # sendspinEnabled: the DEVICE joins a Music Assistant group directly
-    # over Sendspin, with no controller hop (device/internal/sendspin).
-    # Default off, for two reasons that are both about surprise: it makes
-    # the device a second producer of its own music plane — so "music is
-    # playing" no longer implies the controller is playing it — and it puts
-    # a second client on the network advertising itself to any Sendspin
-    # server that will have it. Neither should happen to somebody who did
-    # not ask.
-    #
-    # Carried, not consumed: the device acts on it and the controller only
-    # stores and pushes it, same as bleProxyEnabled — so it needs no mirror
-    # onto Device and has none.
-    #
-    # ⚠ THE GAP THAT LEAVES: with Sendspin on, the device can be playing
-    # music the controller never sent, and em_player's media_player entity
-    # would report idle over audible audio — the exact "control that lies"
-    # this codebase names most often (#53, twice). Closing it needs the
-    # device to report its Sendspin playback state, which is a separate
-    # change; until then the setting is off by default and this is what the
-    # note is for.
-    "sendspinEnabled":  False,
     # spotifyEnabled / spotifyName: Spotify Connect ON THE DEVICE — librespot
     # as a subprocess, the Echo appearing in the Spotify app as a speaker
     # (device/internal/spotify). Default off for Sendspin's reasons plus one
@@ -364,12 +343,30 @@ DEFAULT_DEVICE_CONFIG = {
     # (em_ble_proxy): a connection can operate the device at the other end,
     # and the port had no authentication.
     "bleProxyConnections": False,
-    # sendspinEnabled: the device runs a Sendspin player (#89) that Music
-    # Assistant connects to directly for synchronised multi-room audio.
-    # Default off: it opens a listening port and an mDNS record on the Echo.
-    # sendspinUnpaired lets a server the MA operator approved play without
-    # pairing; off by default, since pairing is one paste of the device's
-    # token and without it anyone on the LAN can claim to be a server.
+    # sendspinEnabled: the DEVICE joins a Music Assistant group directly over
+    # Sendspin (#89), with no controller hop (device/internal/sendspin).
+    #
+    # Default off, for reasons that are all about surprise: it makes the
+    # device a second producer of its own music plane — so "music is playing"
+    # no longer implies the controller is playing it — and it opens a
+    # listening port and an mDNS record, advertising the Echo to any Sendspin
+    # server that will have it. Neither should happen to somebody who did not
+    # ask. sendspinUnpaired lets a server the MA operator approved play
+    # without pairing; off for the same reason, since pairing is one paste of
+    # the device's token and without it anyone on the LAN can claim to be a
+    # server.
+    #
+    # Carried, not consumed: the device acts on it and the controller only
+    # stores and pushes it, same as bleProxyEnabled — so it needs no mirror
+    # onto Device and has none.
+    #
+    # ⚠ THE GAP THAT LEAVES: with Sendspin on, the device can be playing
+    # music the controller never sent, and em_player's media_player entity
+    # would report idle over audible audio — the exact "control that lies"
+    # this codebase names most often (#53, twice). Closing it needs the
+    # device to report its Sendspin playback state, which is a separate
+    # change; until then the setting is off by default and this is what the
+    # note is for.
     "sendspinEnabled":  False,
     "sendspinUnpaired": False,
     # beamformingEnabled: True — ch6 (centre/omni) hears the wake word, then

@@ -265,7 +265,7 @@ async def _leds_updating(device_id: str) -> None:
         return
     try:
         await live.send_led_anim(anim)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  the ring is a cue, never the update; a device that will not take it still gets its firmware
         log.debug(f"[api] update ring push failed for {device_id}: {e}")
 
 
@@ -309,7 +309,7 @@ async def _leds_update_done(device_id: str) -> None:
             r, g, b = rgb
             await live.set_leds([{"id": i, "r": r, "g": g, "b": b}
                                  for i in range(12)])
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  as above — a failed clear is covered by the anim's own TTL
         log.debug(f"[api] update ring clear failed for {device_id}: {e}")
 
 

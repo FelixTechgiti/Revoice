@@ -859,7 +859,6 @@ def test_em_api_does_not_spell_the_gate_out_again():
     second copy drifts silently and the symptom is an endpoint that stays
     dead while every panel reports correctly.
     """
-    import apisrc
     src = (REPO / "controller/em_endpoint_sync.py").read_text()
     body = src[src.index("async def _sync_endpoint_bins"):]
     body = body[:body.index("\n    for k in wanted:")]

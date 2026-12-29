@@ -19,7 +19,6 @@ import pathlib
 import apisrc
 import re
 
-import pytest
 
 import em_endpoint_bins as bins
 import em_endpoint_release
