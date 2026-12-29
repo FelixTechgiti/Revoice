@@ -147,7 +147,7 @@ async def _private_wake_turn(device: em_device.Device, ev: dict) -> None:
 
     serves = esphome.can_serve_turn(device.device_id)
     won_by = device.device_id
-    if serves and device.wake_arb_ms > 0 and len(em_state.devices) > 1:
+    if serves and device.wake_arb_ms > 0 and em_state.reachable_count() > 1:
         won_by = await em_wake_claim.claim_wake(device, em_wake_claim.wake_heard_at(device, ev),
                                    em_wake_claim.device_level(ev), by="device",
                                    over_playback=bool(ev.get("barge")))
@@ -229,7 +229,7 @@ async def _private_barge(device: em_device.Device, ev: dict) -> None:
         await device.send_control({"type": "speaker_flush"})
     serves = esphome.can_serve_turn(device.device_id)
     won_by = device.device_id
-    if serves and device.wake_arb_ms > 0 and len(em_state.devices) > 1:
+    if serves and device.wake_arb_ms > 0 and em_state.reachable_count() > 1:
         won_by = await em_wake_claim.claim_wake(device, em_wake_claim.wake_heard_at(device, ev),
                                    em_wake_claim.device_level(ev), by="device",
                                    over_playback=True)

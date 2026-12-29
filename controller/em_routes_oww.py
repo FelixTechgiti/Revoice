@@ -146,7 +146,7 @@ async def _delete_oww_model(request: web.Request) -> web.Response:
 async def _get_oww_assets(request: web.Request) -> web.Response:
     """GET /api/devices/{id}/oww_assets — what is installed, and what is needed."""
     device_id = request.match_info["id"]
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
 
     desired, problems = em_oww_assets.desired_assets(em_oww_sync.wanted_models(device_id))
     payload = {
@@ -184,7 +184,7 @@ async def _get_oww_assets(request: web.Request) -> web.Response:
 async def _post_oww_assets(request: web.Request) -> web.Response:
     """POST /api/devices/{id}/oww_assets — install or update them."""
     device_id = request.match_info["id"]
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return em_http.error("device_offline", "Device is not connected", 409)
     result = await em_oww_sync.sync(live, device_id)

@@ -107,7 +107,7 @@ async def _patch_device(request: web.Request) -> web.Response:
                        "state": {"label": label}})
     # Music Assistant lists the Sendspin player by this name; the device
     # restarts the player to re-advertise it.
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is not None and getattr(live, "sendspin_capable", False):
         with contextlib.suppress(Exception):
             await live.send_control({"type": "config", "sendspinName": label})
@@ -153,7 +153,7 @@ async def _get_sendspin_token(request: web.Request) -> web.Response:
     Admin only for the same reason.
     """
     device_id = request.match_info["id"]
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return em_http.error("device_offline", "The Echo is offline", 409)
     if not getattr(live, "sendspin_capable", False):
@@ -229,7 +229,7 @@ async def _disconnect_device(device_id: str) -> None:
     `shell_close` it sends is the only thing that ends an INTERACTIVE
     dashboard session — those deliberately do not set `em_shell.sockets`.
     """
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return
     await em_shell.release_ws(device_id, live)
@@ -282,7 +282,7 @@ async def _post_identify(request: web.Request) -> web.Response:
     when the Echo is offline or its firmware lacks identify_ring.
     """
     device_id = request.match_info["id"]
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     verdict = em_identify.decide(
         connected=live is not None,
         identify_ring_capable=bool(live and live.identify_ring_capable),
@@ -366,7 +366,11 @@ async def _post_device_config(request: web.Request) -> web.Response:
             )
         new_sections = sections_mod.normalise(sections_body)
 
-    in_scope = sections_mod.keys_for(new_sections) | sections_mod.STATE_KEYS
+    # storable_keys, never the union by hand (#332): it also carries the
+    # keys that can live NOWHERE ELSE — the device-only names and the
+    # per-device keys that are never fleet-inherited — so a section being
+    # handed back to the fleet does not take them with it.
+    in_scope = sections_mod.storable_keys(new_sections)
 
     # Same replace-not-merge trap as the global endpoint (see em_device_config.dropped_keys),
     # but scoped: only keys that REMAIN in scope can be accidentally dropped.
@@ -422,7 +426,7 @@ async def _post_device_config(request: web.Request) -> web.Response:
     # Push the EFFECTIVE config — with per-section scoping the body is
     # partial by design, so the device must be sent the resolved picture.
     pushed = False
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is not None:
         await em_device_config.apply_live_config(device_id, live, config)
         log.info(f"[api] Config pushed to live device: {device_id}")
@@ -472,7 +476,7 @@ async def _post_device_wifi(request: web.Request) -> web.Response:
     if why:
         return em_http.error("invalid_credentials", why, 400)
 
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return em_http.error("device_offline", "Device is not connected", 409)
 
@@ -508,7 +512,7 @@ async def _post_device_wifi_scan(request: web.Request) -> web.Response:
     takes ~5s).
     """
     device_id = request.match_info["id"]
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return em_http.error("device_offline", "Device is not connected", 409)
     if getattr(live, "wifi_scan_future", None) is not None:
@@ -639,7 +643,7 @@ async def _post_device_ssh(request: web.Request) -> web.Response:
     loop = asyncio.get_event_loop()
     if await loop.run_in_executor(None, db.get_device, device_id) is None:
         return em_http.error("device_not_found", f"No device: {device_id}", 404)
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if (enabled and live is not None
             and "ssh" not in (getattr(live, "capabilities", None) or [])):
         return em_http.error("ssh_unavailable",
@@ -682,7 +686,7 @@ async def _post_device_wake_clip(request: web.Request) -> web.Response:
     loop = asyncio.get_event_loop()
     if await loop.run_in_executor(None, db.get_device, device_id) is None:
         return em_http.error("device_not_found", f"No device: {device_id}", 404)
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if (enabled and live is not None and em_wake_clip.CAPABILITY
             not in (getattr(live, "capabilities", None) or [])):
         return em_http.error("wake_clip_unavailable",

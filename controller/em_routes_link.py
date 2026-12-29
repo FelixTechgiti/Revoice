@@ -88,7 +88,7 @@ async def _post_pair(request: web.Request) -> web.Response:
         return em_http.error("tls_unavailable",
                       "Device-link TLS is not active on this controller", 503)
     device_id = request.match_info["id"]
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     # Firmware without `pairing` cannot ask, so for a connected device whose
     # link is plain the admin's click is the request. It goes away as devices
     # update; firmware that CAN ask must, so the button on the device is

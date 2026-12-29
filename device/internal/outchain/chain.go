@@ -25,6 +25,18 @@ type Params struct {
 	// board with no voicing. The device's volume law and order change with
 	// it; see speaker.PcmSpeaker.
 	StockSound bool
+	// GuardBypassOnJack allows chainForJack to drop the bass guard while
+	// something is in the jack (#231). It is the user's permission, not the
+	// plug position: nothing here knows whether a plug is in.
+	//
+	// Default FALSE, and that is the whole point of the key. The guard
+	// protects a 1.5" driver, and `Ext_Speaker_Amp_Switch` was once observed
+	// Off while that driver was audibly playing — so until somebody has
+	// confirmed on hardware that a plug really takes it out of the path,
+	// bypassing the guard may feed unguarded bass to the driver it protects.
+	// Upstream bypasses unconditionally; this fork declines that default
+	// rather than the feature.
+	GuardBypassOnJack bool
 }
 
 // DefaultParams mirrors the controller's defaults, so a device that has not

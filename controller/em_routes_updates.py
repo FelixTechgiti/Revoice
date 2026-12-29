@@ -103,7 +103,7 @@ async def _post_device_update(request: web.Request) -> web.Response:
     if row is None:
         return em_http.error("device_not_found", f"No device: {device_id}", 404)
 
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return em_http.error("device_offline", "Device is not connected", 409)
 
@@ -166,7 +166,7 @@ async def _post_device_rollback(request: web.Request) -> web.Response:
         return em_http.error("no_rollback_available",
                       "No previous version recorded — cannot roll back", 404)
 
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return em_http.error("device_offline", "Device is not connected", 409)
 
@@ -312,7 +312,7 @@ async def _post_device_emos_update(request: web.Request) -> web.Response:
     row = await loop.run_in_executor(None, db.get_device, device_id)
     if row is None:
         return em_http.error("device_not_found", f"No device: {device_id}", 404)
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return em_http.error("device_offline", "Device is not connected", 409)
     # Refused here as well as greyed out in the panel: this is a plain POST.
@@ -416,7 +416,7 @@ async def _post_deploy_all(request: web.Request) -> web.Response:
     skipped = []
     loop = asyncio.get_event_loop()
 
-    for device_id, live in list(em_state.devices.items()):
+    for device_id, live in em_state.live_items():
         row = await loop.run_in_executor(None, db.get_device, device_id)
         if row is None or not row["approved"]:
             skipped.append({"device_id": device_id, "reason": "not_approved"})
@@ -488,7 +488,7 @@ async def _post_debloat(request: web.Request) -> web.Response:
     pressing it twice costs a `pm list packages` and nothing else.
     """
     device_id = request.match_info["id"]
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return em_http.error("device_offline", f"Device not connected: {device_id}", 409)
 

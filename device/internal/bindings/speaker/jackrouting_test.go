@@ -83,14 +83,16 @@ func TestJackRoutingDriftSkipsUnreadableControls(t *testing.T) {
 }
 
 // The bass guard and the stock-sound correction are for the internal driver.
-// With a plug in both must be off whatever the controller configured, and
-// everything else must pass through untouched — in particular the limiter,
-// which guards the EQ against clipping (#231) on either output.
+// With a plug in and the bypass PERMITTED both must be off whatever the
+// controller configured, and everything else must pass through untouched — in
+// particular the limiter, which guards the EQ against clipping (#231) on
+// either output.
 func TestChainForJackBypassesOnlyTheDriverStagesWithAPlugIn(t *testing.T) {
 	in := outchain.DefaultParams()
 	in.Bands[0] = 3
 	in.Loudness = true
 	in.GuardDb = -20
+	in.GuardBypassOnJack = true
 
 	got := chainForJack(in, true)
 	if got.GuardEnabled {
@@ -107,6 +109,29 @@ func TestChainForJackBypassesOnlyTheDriverStagesWithAPlugIn(t *testing.T) {
 	}
 	if !got.LimiterEnabled {
 		t.Errorf("limiter must stay on with a plug in")
+	}
+}
+
+// And without that permission — which is the DEFAULT — the guard stays on.
+//
+// This is the one place the fork differs from upstream's chain, and it is a
+// difference in the unsafe direction if it is lost: upstream bypasses on
+// every plug event, while #231 holds that bypassing may feed unguarded bass
+// to the 1.5" driver the guard protects, because `Ext_Speaker_Amp_Switch` was
+// once observed Off while that driver was audibly playing. Pinned in both
+// directions so a later sync cannot take the default back by accident.
+func TestChainForJackKeepsTheGuardWithoutThePermission(t *testing.T) {
+	in := outchain.DefaultParams()
+	if in.GuardBypassOnJack {
+		t.Fatalf("the bypass must default to off")
+	}
+
+	got := chainForJack(in, true)
+	if !got.GuardEnabled {
+		t.Errorf("guard must stay on with a plug in and no bypass permission")
+	}
+	if got.StockSound {
+		t.Errorf("the stock-sound correction is not gated on the bypass")
 	}
 }
 

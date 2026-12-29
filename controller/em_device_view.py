@@ -155,7 +155,7 @@ def merge_device(row, boot: dict | None = None) -> dict:
     muted, listening, thinking).
     """
     device_id = row["device_id"]
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     return {
         # Persistent
         "device_id":          device_id,
@@ -179,6 +179,13 @@ def merge_device(row, boot: dict | None = None) -> dict:
         "ble_proxy_port":     row["ble_proxy_port"],
         # Live — defaults when device is not connected
         "connected":        live is not None,
+        # Not the same claim as "offline" (#354). Every other field here
+        # reads offline while the socket is shut, which is honest — but
+        # "this device went away" and "its link blipped four seconds ago
+        # and is already coming back" need to be tellable apart, and this
+        # is the only field that says so. Read off the registry directly,
+        # because em_state.live refuses exactly the device being reported.
+        "linkDown":         getattr(em_state.devices.get(device_id), "link_down", False),
         "speaking":         live.speaking  if live else False,
         "muted":            getattr(live, "muted",     False) if live else False,
         # Stored, not live (#286): an offline device reports HA's last choice.
@@ -256,6 +263,13 @@ def merge_device(row, boot: dict | None = None) -> dict:
         "remoteVolumeArcCapable": getattr(live, "remote_volume_arc_capable", False) if live else False,
         "responseLevelCapable": getattr(live, "response_level_capable", False) if live else False,
         "stockSoundCapable": getattr(live, "stock_sound_capable", False) if live else False,
+        # Both halves of the jack-bypass control (#231). Knowing the plug
+        # position is useless without running the chain and vice versa, and
+        # the controller can supply neither — so firmware missing either
+        # gets the toggle disabled WITH THE REASON, which needs the two
+        # reported apart.
+        "outputChainCapable": getattr(live, "output_chain_on_device", False) if live else False,
+        "jackDetectCapable": live.jack_detect_capable if live else False,
         # Sendspin player (#89): whether the firmware has one, and its status
         # (no secrets; the pairing token is its own request).
         "sendspinCapable": getattr(live, "sendspin_capable", False) if live else False,

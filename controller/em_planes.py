@@ -102,8 +102,13 @@ async def handle_data(ws: WebSocketServerProtocol, secure: bool = False):
             await ws.close()
             return
 
+        # em_state.live, not the raw registry (#354): a fresh data connection
+        # arriving during a reconnect grace must not bind to the OLD Device —
+        # _release_device_services is about to discard it, and the redial that
+        # brought this data plane back is bringing a control plane with it.
+        # The retry loop is what waits for that replacement.
         for _ in range(20):
-            device = em_state.devices.get(device_id)
+            device = em_state.live(device_id)
             if device is not None:
                 break
             await asyncio.sleep(0.1)
@@ -300,7 +305,7 @@ async def handle_shell(ws: WebSocketServerProtocol, path: str, secure: bool = Fa
         await ws.close()
         return
 
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     why = "device is not connected" if live is None else em_link_gate.not_from_control(live, ws, secure)
     if why:
         log.warning(f"[shell] {device_id}: {why} — rejecting")

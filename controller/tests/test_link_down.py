@@ -16,6 +16,11 @@ becomes a request that reports success and does nothing.
 
 em_controller and em_api are deliberately not importable here (see
 conftest), so these are shape guards on the shipped source.
+
+Seit dem Upstream-Sync vom 2026-12-29 heissen die Helfer `em_state.live` /
+`live_items` / `reachable_count` und liegen in em_state statt in em_api: die
+Routen sind auf 58 Module verteilt, und eine Registry, die jedes davon direkt
+lesen kann, braucht den Filter an der Registry. Die Regel ist unveraendert.
 """
 
 import re
@@ -44,8 +49,8 @@ def _api_code() -> str:
 
 def test_no_handler_reads_the_registry_directly():
     """
-    The whole file goes through _live() / _live_items(). A direct
-    `_devices.get` in a handler is the regression: it compiles, it passes
+    Every handler goes through em_state.live() / live_items(). A direct
+    registry read in a handler is the regression: it compiles, it passes
     every existing test, and it hands out a device with a closed socket for
     five seconds at a time.
 
@@ -64,15 +69,19 @@ def test_no_handler_reads_the_registry_directly():
     code = _api_code()
     offenders = []
     for line in code.splitlines():
-        if "_devices.get(" not in line and "_devices.items()" not in line:
+        if ("em_state.devices.get(" not in line
+                and "em_state.devices.items()" not in line):
             continue
         stripped = line.strip()
         legitimate = (
             "link_down" in stripped                      # the linkDown readout
             or " is live" in stripped                    # identity comparison
             or " is not live" in stripped                # identity comparison
-            or stripped.startswith("device = _devices.get(device_id)")   # _live
-            or stripped.startswith("(did, d) for did, d in list(_devices.items())")  # _live_items
+            or " is device" in stripped                  # identity comparison
+            or " is not device" in stripped              # identity comparison
+            or stripped.startswith("device = devices.get(device_id)")   # live()
+            or stripped.startswith("return [(did, d) for did, d in list(devices.items())")  # live_items()
+            or stripped.startswith("return em_state.devices.get(device_id)")  # get_device_any
         )
         if not legitimate:
             offenders.append(stripped)
@@ -85,9 +94,9 @@ def test_no_handler_reads_the_registry_directly():
 def test_the_helpers_actually_filter():
     code = _api_code()
     assert 'getattr(device, "link_down", False)' in code, \
-        "_live must refuse a device inside its reconnect grace"
+        "em_state.live must refuse a device inside its reconnect grace"
     assert 'getattr(d, "link_down", False)' in code, \
-        "_live_items must refuse them too"
+        "live_items must refuse them too"
 
 
 def test_the_fleet_count_is_reachable_devices():
@@ -96,7 +105,7 @@ def test_the_fleet_count_is_reachable_devices():
     len(_devices) stopped meaning that once link-down devices were held.
     """
     code = _api_code()
-    assert '"connected":      len(_live_items())' in code, \
+    assert '"connected":      len(em_state.live_items())' in code, \
         "the connected count must exclude devices inside a reconnect grace"
 
 
@@ -106,10 +115,12 @@ def test_wake_arbitration_counts_reachable_devices():
     plus one mid-blip is a solo fleet, and taxing every wake ~364ms for a
     device that cannot answer is the cost this shortcut exists to avoid.
     """
-    src = _strip_py_comments((CONTROLLER / "em_controller.py").read_text())
-    assert "_reachable_count() > 1" in src, \
+    # The wake paths moved out of em_controller with the 2026-12-29 split,
+    # so the guard follows them rather than one filename.
+    src = _api_code()
+    assert "em_state.reachable_count() > 1" in src, \
         "arbitration must count devices that can answer, not registry rows"
-    assert "len(_devices) > 1" not in src, \
+    assert "len(em_state.devices) > 1" not in src, \
         "the raw length is the pre-#354 meaning of this test"
 
 
@@ -135,10 +146,10 @@ def test_the_data_plane_waits_for_the_replacement():
     Device — _release_device_services is about to discard it, and the redial
     that brought this data plane back is bringing a control plane with it.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = (CONTROLLER / "em_planes.py").read_text()
     start = src.index("async def handle_data")
     body  = _strip_py_comments(src[start:start + 3000])
-    assert "device = get_device(device_id)" in body, \
+    assert "device = em_state.live(device_id)" in body, \
         "the data plane must resolve through the reachability-aware accessor"
 
 

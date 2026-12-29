@@ -226,7 +226,7 @@ async def _run_update_locked(device_id: str, release: dict,
         current_ver = row["firmware_ver"] if row else None
         await loop.run_in_executor(None, db.set_firmware_previous, device_id, current_ver)
 
-        live = em_state.devices.get(device_id)
+        live = em_state.live(device_id)
         if live is None:
             await _update_failed(device_id,
                                  "Device disconnected before update could start")
@@ -459,7 +459,7 @@ async def run_rollback(device_id: str, target_version: str) -> None:
         await em_events.push_log(device_id, "info", "controller",
                               f"Rolling back to {target_version}")
 
-        live = em_state.devices.get(device_id)
+        live = em_state.live(device_id)
         if live is None:
             await _update_failed(device_id,
                                  "Device disconnected before rollback")

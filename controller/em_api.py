@@ -219,7 +219,7 @@ async def _collect_supervisor_log(device_id: str) -> None:
     so the evidence arrives where someone would look, instead of sitting in a
     file nobody knows to read.
     """
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return
     out = await em_shell.run(live, f"busybox tail -c 4096 {SUPERVISOR_LOG}", timeout=30.0)

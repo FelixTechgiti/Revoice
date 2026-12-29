@@ -63,9 +63,16 @@ func jackControls(j board.Jack) []string {
 // Only the guard. The limiter stays as configured — it is what stops the EQ
 // hard-clipping what it boosts (#231), and that is as true on a cable as on
 // the driver — and the EQ is the user's.
+//
+// The bypass is GATED on p.GuardBypassOnJack, which upstream does not have:
+// see the field's comment in outchain for why this fork will not bypass by
+// default. The stock-sound clear below is NOT gated — it is about which
+// driver the correction was measured for, which a plug settles on its own.
 func chainForJack(p outchain.Params, inserted bool) outchain.Params {
 	if inserted {
-		p.GuardEnabled = false
+		if p.GuardBypassOnJack {
+			p.GuardEnabled = false
+		}
 		// The stock-sound correction is for THIS driver; into headphones or
 		// an external speaker its +30dB at 175Hz is wrong, so the old law and
 		// order apply while a plug is in.

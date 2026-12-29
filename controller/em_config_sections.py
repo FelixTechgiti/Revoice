@@ -185,7 +185,11 @@ def storable_keys(section_ids) -> set[str]:
     rather than assembling the union again. A migration that has already run
     keeps whatever expression it ran with.
     """
-    return keys_for(section_ids) | STATE_KEYS | DEVICE_ONLY_KEYS
+    # DEVICE_KEYS kam mit dem Sync vom 2026-12-29 dazu (sshEnabled,
+    # sshAuthorizedKeys, wakeClipUpload) und gehoert in dieselbe Menge:
+    # auch sie koennen nie geerbt werden, also ist ein Abschnitts-Gate
+    # genau das, was ihnen nicht passieren darf.
+    return keys_for(section_ids) | STATE_KEYS | DEVICE_ONLY_KEYS | DEVICE_KEYS
 
 
 def normalise(section_ids) -> list[str]:
@@ -220,6 +224,13 @@ def merge(global_cfg: dict, device_cfg: dict, section_ids) -> dict:
     for key in STATE_KEYS:
         if key in device_cfg:
             effective[key] = device_cfg[key]
+    # DEVICE_ONLY_KEYS never come from the fleet, in EITHER direction (#332):
+    # the device's own value applies whether or not it overrides the section,
+    # and a device without one gets the empty string rather than the fleet's.
+    # Both halves matter — inheriting a name would have every unnamed Echo in
+    # the house answering to one name in the Spotify and AirPlay pickers.
+    for key in DEVICE_ONLY_KEYS:
+        effective[key] = device_cfg.get(key, "")
     for key, default in DEVICE_KEY_DEFAULTS.items():
         effective[key] = device_cfg.get(key, default)
     return effective

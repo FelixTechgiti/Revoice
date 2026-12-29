@@ -31,8 +31,12 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTROLLER = ROOT / "controller"
 DEVICE = ROOT / "device"
 
+# Seit dem Upstream-Sync vom 2026-12-29 liegt der Code nicht mehr in zwei
+# Dateien: _apply_live_config steht in em_device_config, die
+# Capability-Properties in em_device. Beide werden ueber apisrc gesucht,
+# damit ein Umzug den Waechter rot macht statt leise bestehen zu lassen.
 API = apisrc.source()
-CTRL = (CONTROLLER / "em_controller.py").read_text()
+CTRL = API
 DASHBOARD = (CONTROLLER / "static" / "dashboard.jsx").read_text()
 CONFIG_GO = (DEVICE / "internal" / "config" / "config.go").read_text()
 CONTROL_GO = (DEVICE / "internal" / "client" / "control.go").read_text()
@@ -70,17 +74,18 @@ def test_no_controller_side_consumer():
     honour this key, and a mirror that pretended to would apply the bypass on
     the wrong devices at the wrong times.
 
-    em_api._apply_live_config and the registration block in em_controller are
+    em_device_config.apply_live_config and the registration block are
     where such a mirror would appear. Both are checked, because either alone
     would leave the other free to grow one.
     """
-    live = API.split("async def _apply_live_config")[1].split("\n@auth")[0]
+    live = apisrc.extract("apply_live_config")
     assert KEY not in live, (
         f"{KEY} has appeared in _apply_live_config — the controller cannot "
         f"resolve it (it never learns the plug position), so a mirror here "
         f"applies the bypass on devices that are not plugged into anything"
     )
-    reg = CTRL.split('await device.send_control({"type": "config", **config})')[1][:2500]
+    reg = apisrc.holding('await device.send_control({"type": "config", **config})')
+    reg = reg.split('await device.send_control({"type": "config", **config})')[1][:2500]
     assert KEY not in reg, (
         f"{KEY} has appeared in the registration mirror — see above"
     )

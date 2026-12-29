@@ -183,7 +183,11 @@ class _EmosIO:
         return time.monotonic()
 
     def relink(self) -> str:
-        current = em_state.devices.get(self.device_id)
+        # Identity, not reachability: the question is whether the object held
+        # across the flash is still the registry's, and a device inside a
+        # reconnect grace is still that object. em_state.live would answer
+        # "gone" for a four-second blip and abort an update mid-partition.
+        current = em_state.held(self.device_id)
         if current is self.live:
             return "same"
         if current is None:
@@ -193,7 +197,7 @@ class _EmosIO:
 
 
 async def _run_update_locked(device_id: str, override: tuple | None) -> None:
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return await _update_failed(
             device_id, "the device disconnected before the update started")

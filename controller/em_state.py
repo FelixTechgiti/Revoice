@@ -31,6 +31,56 @@ if TYPE_CHECKING:
 # The live device registry — keyed by device_id (ro.serialno).
 devices: dict[str, "Device"] = {}
 
+def live(device_id: str):
+    """
+    The device IF IT CAN BE REACHED — None while its control link is down.
+
+    This is the accessor for every caller that wants to send the device
+    something, which is nearly all of them. A device inside the
+    control-plane reconnect grace is present in `devices` but has a closed
+    socket, so handing it out here would turn "the link blipped" into "the
+    command was accepted and did nothing" (#354).
+
+    Use `devices.get` directly only to REPORT the link-down state, for the
+    teardown that ends the grace, and for identity comparisons (`is live`),
+    which ask whether an object held across an await is still the current
+    one rather than for something to send to.
+    """
+    device = devices.get(device_id)
+    return None if device is not None and getattr(device, "link_down", False) else device
+
+
+def held(device_id):
+    """
+    The registry's object for this id, reachable or not.
+
+    The named escape hatch from the rule below, for the two callers that are
+    not about to send anything: reporting the link-down state itself, and
+    identity comparisons — "is the device I have held across this await still
+    the registry's?" — where a blipped device IS still that object and
+    `live()` would answer "gone" for a four-second gap.
+    """
+    return devices.get(device_id)
+
+
+def live_items():
+    """The reachable devices as (id, device) pairs. See live()."""
+    return [(did, d) for did, d in list(devices.items())
+            if not getattr(d, "link_down", False)]
+
+
+def reachable_count() -> int:
+    """
+    How many devices can actually be sent something right now.
+
+    len(devices) stopped meaning this when link-down devices began being
+    held through their grace (#354). Wake arbitration is the caller that
+    cares: it skips the contention window for a solo fleet, and a fleet of
+    one live Echo plus one mid-blip is solo.
+    """
+    return sum(1 for d in devices.values() if not getattr(d, "link_down", False))
+
+
 # Device id -> the board its firmware reported (em_boards), connected or not.
 # Seeded from the database at startup so satellites started before their Echo
 # connects show the right model.

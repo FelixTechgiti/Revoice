@@ -89,7 +89,10 @@ async def _get_system_status(request: web.Request) -> web.Response:
         # Peak asyncio event-loop stall since start (ms). Non-trivial values
         # mean the controller itself delayed speaker frames and LED updates.
         "loop_lag_peak_ms": round(em_state.loop_lag_peak_ms, 1),
-        "connected":      len(em_state.devices),
+        # live_items, not len(devices): this answers "how many Echoes are
+        # working", and a device inside its reconnect grace is not one
+        # of them (#354).
+        "connected":      len(em_state.live_items()),
         "total_devices":  len(all_rows),
         "pending":        sum(1 for r in all_rows if not r["approved"]),
         "approval_mode":  approval_mode,
@@ -184,7 +187,7 @@ async def _get_support_bundle(request: web.Request) -> web.Response:
         did = row["device_id"]
         device_configs[did] = await loop.run_in_executor(
             None, db.get_effective_device_config, did)
-        live = em_state.devices.get(did)
+        live = em_state.live(did)
         # On the loop, as the dashboard calls it: it reads live device state.
         views[did] = em_device_view.merge_device(row, health.get(did))
         live_state[did] = {

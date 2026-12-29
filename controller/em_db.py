@@ -402,6 +402,7 @@ DEFAULT_DEVICE_CONFIG = {
     # deliver, which is what makes the midrange clean — see em_mbc.
     "bassGuardEnabled": True,
     "bassGuardDb":      -30.0,
+    "bassGuardJackBypass": False,
     # Turn the bass guard off while a plug is in the headphone jack (#231).
     # Device-side only: the controller is never told the plug position, so
     # its own copy of the chain cannot implement this and does not read the
@@ -415,7 +416,6 @@ DEFAULT_DEVICE_CONFIG = {
     # since the jack gain fix. If it does not gate the internal driver, an
     # automatic bypass would feed unguarded bass to a 1.5" driver on every
     # device in the fleet on the strength of an untested assumption.
-    "bassGuardJackBypass": False,
     "limiterEnabled":   True,
     "limiterThreshold": -1.0,
     "limiterRelease":   150,
@@ -2537,8 +2537,11 @@ def set_device_config_sections(device_id: str, section_ids) -> list:
     is half of #332.
     """
     sections = em_config_sections.normalise(section_ids)
-    kept = (em_config_sections.keys_for(sections) | em_config_sections.STATE_KEYS
-            | em_config_sections.DEVICE_KEYS)
+    # storable_keys statt der Vereinigung von Hand: upstream baut sie hier
+    # wieder aus zwei bis drei Mengen zusammen, und genau das war #332 — ein
+    # Schreibpfad, der eine davon vergisst, verwirft die dritte lautlos. Die
+    # eine Funktion ist die Stelle, an der die Regel steht.
+    kept = em_config_sections.storable_keys(sections)
     stored = get_device_config(device_id)
     pruned = {k: v for k, v in stored.items() if k in kept}
     with _tx() as conn:

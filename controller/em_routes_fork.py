@@ -69,7 +69,7 @@ _push_log_event        = em_events.push_log
 
 def _live(device_id: str):
     """Die verbundene Device-Instanz, oder None. Upstream: em_state.devices."""
-    return em_state.devices.get(device_id)
+    return em_state.live(device_id)
 
 
 @auth.require_admin

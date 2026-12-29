@@ -11559,7 +11559,7 @@ const STAGE_MONO = "var(--font-mono)";
 // control sitting under a toggle that does not govern it would look fine and
 // be silently wrong.
 const CONFIG_SECTIONS = {
-  "playback": ["eqBands", "eqLoudness", "duckDb", "responseLevel", "limiterEnabled", "limiterThreshold", "limiterRelease", "bassGuardEnabled", "bassGuardDb", "streamReply", "volumeButtonSound"],
+  "playback": ["eqBands", "eqLoudness", "duckDb", "responseLevel", "limiterEnabled", "limiterThreshold", "limiterRelease", "bassGuardEnabled", "bassGuardDb", "bassGuardJackBypass", "audioHoldoffMs", "streamReply", "volumeButtonSound"],
   "wakeword": ["owwModel", "owwThreshold", "owwModel2", "owwThreshold2", "owwSpeexNs", "bargeInEnabled", "bargeInThreshold", "wakeArbitrationMs", "owwOnDevice", "wakeSound", "wakeSoundLevel", "followUpTimeoutS", "wakeClipCapture", "wakeClipMinScore", "wakeClipKeep"],
   "microphones": ["adcMicpga", "adcDigitalGain", "micGainDb", "beamformingEnabled", "beamAngle", "wakeMic", "aecEnabled", "aecDelayMs", "aecTailMs", "aecRefSource", "nsAsr", "saveUtterances"],
   "ring": ["ledScene", "ledListenColor", "ledThinkColor", "ledFestive", "remoteVolumeArc", "meterAttack", "meterDecay", "meterFloor", "meterGamma", "meterRef", "meterCurve"],
@@ -12166,13 +12166,14 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
             </div>
           </div>
         </div>
-        {/* Hidden on an Echo that voices its own speaker (stock_sound,
-            #229): its firmware keeps the guard on whatever this says, and
-            this is the only control in the section. Shown in the fleet view
-            and for an offline Echo, where it still governs older firmware
-            and the headphone jack. */}
-        {!stockSoundCapable && (
         <StageAdvanced open={advPlay} onToggle={() => setAdvPlay(o => !o)} disabledStyle={inputStyle}>
+          {/* The protection switch is hidden on an Echo that voices its own
+              speaker (stock_sound, #229): its firmware keeps the guard on
+              whatever this says. Shown in the fleet view and for an offline
+              Echo, where it still governs older firmware. The jack bypass
+              below is NOT hidden with it — with a plug in, the voicing and
+              its law stand down and the guard is exactly what this decides. */}
+          {!stockSoundCapable && (<>
           <div style={inputStyle}>
             <Toggle label={t('cfgSpeakerProtection')}
               sub={t('cfgSpeakerProtectionSub')}
@@ -12184,8 +12185,17 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
             Removing them is what keeps the midrange clean. The change is
             subtle by design and there is no reason to turn it off.
           </div>
+          </>)}
+          <div style={{ ...inputStyle, marginTop: 'var(--space-12)' }}>
+            <Toggle label={t('cfgJackBypass')} disabled={!jackBypassCapable}
+              sub={jackBypassCapable ? t('cfgJackBypassSub') : t('cfgNoJackBypass')}
+              value={config.bassGuardJackBypass ?? false}
+              onChange={v => set('bassGuardJackBypass', v)}/>
+          </div>
+          <div style={{ marginTop: 'var(--space-4)', fontFamily: mono, fontSize: 'var(--fs-sm)', color: 'var(--muted)', lineHeight: 1.6 }}>
+            {t('cfgJackBypassNote')}
+          </div>
         </StageAdvanced>
-        )}
       </Stage>
 
       {/* 02 WAKE WORD */}

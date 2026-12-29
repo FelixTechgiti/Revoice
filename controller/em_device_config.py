@@ -92,6 +92,12 @@ async def apply_live_config(device_id: str, live, effective: dict) -> None:
         live.button_multi_tap_ms = int(effective["buttonMultiTapMs"])
     if "wakeArbitrationMs" in effective:
         live.wake_arb_ms = int(effective["wakeArbitrationMs"])
+    # The hold-off lives on the state machine rather than on the Device, so
+    # there is one copy of it and the machine that uses it owns it. Mirrored
+    # here as well as at registration, which is the rule
+    # tests/test_config_mirrors.py enforces.
+    if "audioHoldoffMs" in effective and getattr(live, "audio_state", None) is not None:
+        live.audio_state.holdoff_ms = int(effective["audioHoldoffMs"])
     if "followUpTimeoutS" in effective:
         live.follow_up_s = em_turnclock.follow_up_seconds(effective["followUpTimeoutS"])
     # Consumed controller-side ONLY on the controller-detected wake path

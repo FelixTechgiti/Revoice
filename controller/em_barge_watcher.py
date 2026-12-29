@@ -229,7 +229,7 @@ async def barge_watcher(device: em_device.Device, playback_started: asyncio.Even
                         await device.send_control({"type": "speaker_flush"})
                     serves = esphome.can_serve_turn(device.device_id)
                     won_by = device.device_id
-                    if serves and device.wake_arb_ms > 0 and len(em_state.devices) > 1:
+                    if serves and device.wake_arb_ms > 0 and em_state.reachable_count() > 1:
                         # Capture time already carries the link's least
                         # delay; its smoothed RTT would count it twice.
                         won_by = await em_wake_claim.claim_wake(

@@ -581,11 +581,9 @@ func applyOutput(p *outchain.Params, msg ConfigMessage) {
 	if msg.LimiterRelease != nil {
 		p.LimiterReleaseMs = *msg.LimiterRelease
 	}
-	// bassGuardJackBypass is NOT folded into the chain's parameters any
-	// more. Upstream's chain resolves the plug position in the speaker
-	// binding (chainForJack), so the key is carried on ConfigMessage and
-	// read there; writing it into Params would be a second owner of the
-	// same decision. See #411 for what else moved with that package.
+	if msg.BassGuardJackBypass != nil {
+		p.GuardBypassOnJack = *msg.BassGuardJackBypass
+	}
 }
 
 // OutputChain returns the output chain's current configuration.
@@ -816,6 +814,11 @@ type ConfigMessage struct {
 	LimiterEnabled   *bool     `json:"limiterEnabled,omitempty"`
 	LimiterThreshold *float64  `json:"limiterThreshold,omitempty"`
 	LimiterRelease   *float64  `json:"limiterRelease,omitempty"`
+	// BassGuardJackBypass (#231) is a pointer for the same reason as the
+	// rest: False is both the default and a value that has to be sendable,
+	// so a plain bool with omitempty would make turning it off
+	// indistinguishable from not sending it.
+	BassGuardJackBypass *bool `json:"bassGuardJackBypass,omitempty"`
 
 	// ListeningAnim: raw led_anim spec for the listening ring (#263).
 	// Carried as raw JSON so this package does not depend on the

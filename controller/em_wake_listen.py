@@ -743,7 +743,7 @@ async def _stream_listen(device: em_device.Device):
                         # for any reason the controller already knows about.
                         serves = esphome.can_serve_turn(device.device_id)
                         won_by = device.device_id
-                        if serves and device.wake_arb_ms > 0 and len(em_state.devices) > 1:
+                        if serves and device.wake_arb_ms > 0 and em_state.reachable_count() > 1:
                             # Held ARB_HOLD_S from when it was heard, so
                             # every Echo that heard it is counted.
                             # Capture time, not arrival (docs/listening.md):

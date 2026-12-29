@@ -50,11 +50,11 @@ async def _run_update(device_id, release, *args, **kw):
 
 
 def _live(device_id: str):
-    return em_state.devices.get(device_id)
+    return em_state.live(device_id)
 
 
 def _live_items():
-    return list(em_state.devices.items())
+    return em_state.live_items()
 
 
 # Last OTA failure per device, surfaced as `update_error` in /api/devices so

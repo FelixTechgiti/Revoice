@@ -40,7 +40,7 @@ async def issue_credentials(device_id: str) -> None:
     starts unconfirmed.
     """
     loop = asyncio.get_event_loop()
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None or em_state.tls_dir is None:
         return
     try:

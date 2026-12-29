@@ -221,11 +221,30 @@ CONTROL_RECONNECT_GRACE_S = 5.0
 
 async def _send_gatt(device_id: str, payload: bytes) -> bool:
     """em_ble_proxy's way to a device's data plane, by id."""
-    device = em_state.devices.get(device_id)
+    device = em_state.live(device_id)
     return device is not None and await device.send_gatt(payload)
 
 
-def get_device(device_id: str) -> em_device.Device | None:
+def get_device(device_id: str) -> "em_device.Device | None":
+    """
+    The device IF IT CAN BE REACHED — None while its control link is down.
+
+    The accessor for every caller that wants to SEND the device something,
+    which is nearly all of them. A device inside the control-plane reconnect
+    grace is present in the registry with a closed socket, so handing it out
+    here turns "the link blipped" into "the command was accepted and did
+    nothing" (#354).
+    """
+    return em_state.live(device_id)
+
+
+def get_device_any(device_id: str) -> "em_device.Device | None":
+    """
+    The device whether or not its control link is up.
+
+    The escape hatch for the callers that are REPORTING the state rather than
+    acting on it, and for the teardown that ends the grace. See get_device().
+    """
     return em_state.devices.get(device_id)
 
 
@@ -820,7 +839,7 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
         # silent — which for an amplifier automated on that entity is the
         # difference between staying on the right input and switching away
         # from a room that is still playing.
-        refresh_audio_state(device, force=True)
+        em_device.refresh_audio_state(device, force=True)
         # Seed HA's light entity from the stored row, so it reads the colour
         # the ring is actually resting at rather than the default.
         esphome.update_device_ring(
@@ -954,7 +973,25 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
                 # Stamp the moment it went away, so "last seen" is exact for
                 # an offline device rather than up to one stats report stale.
                 em_dbwriter.submit(db.touch_device_seen, device.device_id)
-                em_state.devices.pop(device.device_id, None)
+                # #354: the device STAYS in the registry, marked link-down,
+                # instead of being popped here. Popping made two different
+                # claims read identically for the length of the grace —
+                # "this device cannot be reached right now" and "there is no
+                # such device" — in the one window where the difference is
+                # the whole point, because #315 deliberately keeps the
+                # satellite registered with HA, the BLE proxy listening and
+                # the media session alive throughout. get_device() refuses a
+                # link-down device, so every caller that means "send this
+                # device something" behaves exactly as it did when the row
+                # vanished; what is new is that the ones which mean "what is
+                # the state of this device" can now be told.
+                #
+                # get_event_loop().time(), not a `loop` bound at
+                # registration: this runs on every exit path, and depending
+                # on a name assigned that far away is a NameError waiting
+                # for someone to reorder two statements. Same clock either
+                # way.
+                device.link_down_since = asyncio.get_event_loop().time()
                 # #315: the services stay up for a grace window instead of
                 # being torn down immediately — a four-second link blip used
                 # to deregister the HA entities, drop the BLE proxy and kill
@@ -975,7 +1012,9 @@ async def _release_device_services(device) -> None:
     """
     try:
         await asyncio.sleep(CONTROL_RECONNECT_GRACE_S)
-        current = em_state.devices.get(device.device_id)
+        # get_device_any: this IS the teardown that ends the grace, so it
+        # must see the very device every other lookup is refusing.
+        current = get_device_any(device.device_id)
         if current is not None and current is not device:
             return  # replacement is live; it owns the services now
         log.info(
@@ -988,7 +1027,7 @@ async def _release_device_services(device) -> None:
         # out from under itself. Popping BEFORE the releases below, so no
         # lookup can hand out a device whose services are mid-teardown.
         if current is device:
-            _devices.pop(device.device_id, None)
+            em_state.devices.pop(device.device_id, None)
         # The hold-off outlives the connection otherwise: it is a plain
         # sleep, and firing after the device is gone would push a state
         # nobody can act on and hold a reference to a dead Device.
@@ -1124,6 +1163,26 @@ def _close_db() -> None:
     db.close()
 
 
+async def _notify_media_state(device_id: str, state: str) -> None:
+    """
+    em_player's state pushes, plus the audio-state refresh that rides them.
+
+    Hooked here rather than inside em_player because em_player already has
+    exactly one way out to Home Assistant and this is it — every play, pause,
+    stop, resume and deferred intent goes through _notify_state, so wrapping
+    it covers the controller's own music plane with no second list of call
+    sites to keep in step.
+
+    get_device_any, not get_device: a media state change during a link-down
+    grace is still a change, and the entity has to be right when the socket
+    comes back a second or two later.
+    """
+    await esphome.push_media_state(device_id, state)
+    device = get_device_any(device_id)
+    if device is not None:
+        em_device.refresh_audio_state(device)
+
+
 async def main():
     log.info(f"EchoMuse Controller {CONTROLLER_VERSION}")
     db.init(DB_PATH)
@@ -1131,8 +1190,8 @@ async def main():
                            .run_in_executor(None, db.get_config, em_boards.CONFIG_KEY)))
     auth.maybe_generate_bootstrap_token()
     em_player.init(
-        get_device=em_state.devices.get,
-        notify_state=esphome.push_media_state,
+        get_device=get_device,
+        notify_state=_notify_media_state,
     )
 
     runner = await api.create_runner()

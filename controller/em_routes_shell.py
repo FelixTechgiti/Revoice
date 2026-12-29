@@ -42,7 +42,7 @@ async def _ws_shell(request: web.Request) -> web.WebSocketResponse:
     if user["role"] != "admin":
         raise web.HTTPForbidden()
 
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         raise web.HTTPConflict(reason="Device is not connected")
 

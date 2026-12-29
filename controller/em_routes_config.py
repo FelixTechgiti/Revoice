@@ -101,7 +101,7 @@ async def _post_global_config(request: web.Request) -> web.Response:
 
     # Push every connected device its own resolved effective config.
     pushed = []
-    for device_id, live in list(em_state.devices.items()):
+    for device_id, live in em_state.live_items():
         effective = await loop.run_in_executor(
             None, db.get_effective_device_config, device_id
         )
@@ -115,7 +115,7 @@ async def _post_global_config(request: web.Request) -> web.Response:
         # Connected devices get the file now; the rest on their next connect,
         # which must not be skipped by a reconcile stamp from before the change.
         em_reconcile.stamps.clear()
-        for device_id, live in list(em_state.devices.items()):
+        for device_id, live in em_state.live_items():
             em_tasks.spawn(em_payloads.push_endpoints(live, device_id))
 
     # Reconcile BT proxies for every approved device — offline ones included

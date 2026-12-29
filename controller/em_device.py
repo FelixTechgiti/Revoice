@@ -15,6 +15,7 @@ import time
 
 from websockets.asyncio.server import ServerConnection as WebSocketServerProtocol
 
+import em_audiostate
 import em_db
 import em_esphome as esphome
 import em_events
@@ -115,6 +116,29 @@ class Device:
         # old to say — which em_platform resolves to Android, leaving the
         # existing fleet exactly as it was.
         self._base_os: str | None = None
+        # When this device's control socket closed, or None while it is up
+        # (#354). A blipped device stays IN the registry for the length of
+        # CONTROL_RECONNECT_GRACE_S, because it keeps its HA entities, its
+        # BLE proxy and its media session throughout — and "absent from the
+        # registry" is the wrong way to say "cannot be reached right now".
+        #
+        # Never cleared: a Device is constructed per control connection, so
+        # a reconnect installs a NEW object and this one is discarded by
+        # _release_device_services.
+        self.link_down_since: float | None = None
+        # Which source owns the DEVICE's own music plane, as it last said.
+        # None means it has not told us — firmware without `audio_state`, or
+        # a device that has not registered since this controller started. It
+        # must read as "not playing locally", never as unknown: see
+        # em_audiostate.Inputs.
+        self.local_audio_source: str | None = None
+        # The aggregate of voice, controller media and that local source,
+        # with the hold-off that keeps an amplifier from switching input on
+        # every gap. holdoff_ms is overwritten from config on the first push.
+        self.audio_state = em_audiostate.AudioState()
+        # The timer that ends a hold-off. Nothing else will: the last signal
+        # of a stream is what STARTS the wait, and no further signal arrives.
+        self._audio_holdoff_task: "asyncio.Task | None" = None
         self.kernel_arch: str | None = None
         # From the register message (schema v28): see em_health.
         self.boot_reason: str | None = None
@@ -736,6 +760,41 @@ class Device:
         return "output_chain" in (self.capabilities or [])
 
     @property
+    def jack_detect_capable(self) -> bool:
+        """
+        Whether this board can read its headphone jack.
+
+        Conditional like `ambient_light`: jack.Inserted() answers "not
+        inserted" for absent hardware, which is indistinguishable from a
+        plug being out — so the firmware announces it only where the
+        switch exists, and a board without one must not be offered the
+        bypass.
+        """
+        return "jack_detect" in (self.capabilities or [])
+
+    @property
+    def link_down(self) -> bool:
+        """
+        This device's control socket has closed and its reconnect grace has
+        not expired yet (#354). It is still in the registry, its HA entities
+        are still up and its media session is still alive — but nothing sent
+        to it can arrive.
+        """
+        return self.link_down_since is not None
+
+    @property
+    def audio_state_capable(self) -> bool:
+        """
+        Whether this firmware reports which source owns its music plane.
+
+        Separate from `sendspin`/`spotify`/`airplay`, which shipped first:
+        there is firmware in the field that runs all three and cannot say so,
+        and reading "can play locally" as "will tell me it is playing" would
+        put a sensor in Home Assistant that reads off through a whole album.
+        """
+        return "audio_state" in (self.capabilities or [])
+
+    @property
     def playback_start_capable(self) -> bool:
         """
         Whether this firmware reports the moment a voice stream starts
@@ -1291,8 +1350,127 @@ class Device:
                 int(send_seconds * 1000), int(paced_seconds * 1000))
 
 
+def _audio_inputs(device: Device) -> em_audiostate.Inputs:
+    """
+    Everything that can make this device audible, gathered at one instant.
+
+    `media` is em_player's REPORTED state, not its internal one: while a turn
+    owns the speaker the session is paused and the entity keeps saying
+    PLAYING, and for an amplifier that is the right answer — the assistant is
+    talking over music the user believes is still on, and the input must not
+    change under it (#62 is the same distinction from the other side).
+    """
+    return em_audiostate.Inputs(
+        speaking=device.speaking,
+        thinking=device.thinking,
+        media=em_player.reported_state(device.device_id) == em_player.PLAYING,
+        local_source=device.local_audio_source,
+    )
+
+
+def refresh_audio_state(device: Device, force: bool = False) -> None:
+    """
+    Fold the current signals into the audio-state entities, and push on a
+    change.
+
+    Called from the transitions rather than on a tick, which is what keeps
+    this off the audio path: the cost of an ordinary turn is four dataclass
+    constructions. Synchronous on purpose — every caller is already inside
+    something, and the only thing that can block here is the timer, which is
+    spawned rather than awaited.
+
+    `force` pushes whether or not the answer changed, and exists for exactly
+    one caller: a device registering. The ESPHome server object OUTLIVES the
+    connection, so a device that went away mid-track and came back silent has
+    a fresh state machine that reports no change and a server still holding
+    the entity on — the one case where "nothing changed" is not the same as
+    "nothing to say".
+    """
+    st = device.audio_state
+    if st.update(_audio_inputs(device), time.monotonic()) or force:
+        esphome.update_device_audio_state(device.device_id, st.active, st.source)
+        _push_audio_state(device)
+    _arm_audio_holdoff(device)
+
+
+def _push_audio_state(device: Device) -> None:
+    """
+    Tell the dashboard what the HA entities were just told.
+
+    Beside each esphome.update_device_audio_state call rather than on the
+    push_device_state funnel, because the hold-off expiring changes this
+    answer with nothing else moving: no turn ends, no flag flips, and there
+    is no later signal to ride. A device row left reading "Playing" over a
+    silent speaker is the thing this state gets judged by.
+
+    Spawned rather than awaited — refresh_audio_state is synchronous on
+    purpose (see its docstring) and every caller is already inside
+    something.
+    """
+    st = device.audio_state
+    em_tasks.spawn(
+        em_events.push({
+            "type":      "device_update",
+            "device_id": device.device_id,
+            "state":     {"audio": {"active": st.active, "source": st.source}},
+        }),
+        name=f"audio push {device.device_id}",
+    )
+
+
+def _arm_audio_holdoff(device: Device) -> None:
+    """
+    Keep exactly one timer per device pointed at the end of the hold-off.
+
+    An already-running timer is left alone rather than replaced. `deadline()`
+    counts DOWN within one quiet period, so the armed sleep is still the right
+    one; re-arming on every intermediate signal would push the deadline out on
+    each and the state would never go quiet at all. When audio returns the
+    deadline becomes None and the timer is cancelled outright.
+    """
+    left = device.audio_state.deadline(time.monotonic())
+    task = device._audio_holdoff_task
+    if left is None:
+        if task is not None and not task.done():
+            task.cancel()
+        device._audio_holdoff_task = None
+        return
+    if task is not None and not task.done():
+        return
+
+    async def _wait_out_holdoff():
+        try:
+            while True:
+                remaining = device.audio_state.deadline(time.monotonic())
+                if remaining is None:
+                    return
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+                st = device.audio_state
+                if st.update(_audio_inputs(device), time.monotonic()):
+                    esphome.update_device_audio_state(
+                        device.device_id, st.active, st.source
+                    )
+                    _push_audio_state(device)
+                    return
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if device._audio_holdoff_task is asyncio.current_task():
+                device._audio_holdoff_task = None
+
+    device._audio_holdoff_task = em_tasks.spawn(
+        _wait_out_holdoff(), name=f"audio holdoff {device.device_id}"
+    )
+
+
 async def push_device_state(device: Device) -> None:
     """Push current transient device state to dashboard clients."""
+    # The single funnel for speaking/thinking, which is why the audio-state
+    # refresh rides it: those two flags and this push are already one
+    # operation by rule (Device._set_speaking), so anything that changes them
+    # reaches here and nothing has to remember a second call.
+    refresh_audio_state(device)
     await em_events.push({
         "type":      "device_update",
         "device_id": device.device_id,

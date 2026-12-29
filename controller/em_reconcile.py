@@ -283,7 +283,7 @@ def _after_failure(device_id: str, live) -> None:
     this run's stamp and every reconnect for 15 minutes after it (035T,
     2026-10-24: Hey_Verona.onnx cut off, no wake word).
     """
-    current = em_state.devices.get(device_id)
+    current = em_state.live(device_id)
     if current is not None and current is not live:
         # It redialled while this run was failing, and that connect found the
         # stamp held: run again for the connection it has now.

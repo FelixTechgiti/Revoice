@@ -148,7 +148,7 @@ async def install_then_switch(device_id: str, model: str, key: str = "owwModel")
     The sync is idempotent, so a device that already has the model completes in
     an md5 compare and the switch is effectively immediate.
     """
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return
 
@@ -161,7 +161,7 @@ async def install_then_switch(device_id: str, model: str, key: str = "owwModel")
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return
 
@@ -295,7 +295,7 @@ async def reconcile(device_id: str, live) -> bool:
     except Exception as e:
         result = {"ok": False, "error": str(e)}
 
-    live = em_state.devices.get(device_id)
+    live = em_state.live(device_id)
     if live is None:
         return False
 
