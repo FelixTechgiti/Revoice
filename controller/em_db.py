@@ -424,6 +424,27 @@ DEFAULT_DEVICE_CONFIG = {
     "ledScene":         "standard",
     "ledListenColor":   "#00b400",
     "ledThinkColor":    "#00c800",
+    # The ring's RESTING colour, owned by Home Assistant's light entity
+    # rather than by the dashboard — persisted device STATE, like
+    # startupVolume, not a setting (see em_config_sections.STATE_KEYS and
+    # em_ring_light.py). Every voice state outranks it, and turn end
+    # restores it instead of clearing the ring.
+    #
+    # Brightness 0 is OFF, which is why the default pair is a colour nobody
+    # sees: it keeps the shipped behaviour exactly as it was (a dark ring at
+    # rest) while giving HA's light card a colour to offer on the first tap.
+    "idleRing":           "#ffffff",
+    "idleRingBrightness": 0,
+    # The resting ANIMATION, when one is selected — an effect name from
+    # em_ring_light.EFFECTS, or "None". Same STATE_KEY treatment as the two
+    # above and for the same reason; the default is "None" so the shipped
+    # behaviour is exactly the solid colour it was.
+    #
+    # Stored as the NAME rather than the resolved spec, because the spec is a
+    # function of the colour and the brightness, and both change under it.
+    # Storing what was rendered would freeze an effect at whatever the ring
+    # looked like when it was chosen.
+    "idleEffect":         "None",
     "ledFestive":       False,
     # Opt-in accessibility feedback for volume changes made from HA, the
     # dashboard, automations, or another remote source. Physical buttons show
@@ -1324,16 +1345,25 @@ MIGRATIONS: list[str] = [
 
     UPDATE system_config SET value = '32' WHERE key = 'schema_version';
     """,
+    # ── Ab hier upstreams Migrationen, um EINS hochgezaehlt ─────────────────
+    #
+    # Dieser Fork hat bei Index 24 `emos_ver` eingeschoben, das upstream nicht
+    # hat, und liegt seitdem um eine Migration vorn: upstreams v32/v33/v34
+    # sind hier v33/v34/v35. Die gespeicherte schema_version ist ein INDEX in
+    # genau diese Liste, also wird angehaengt und umnummeriert, niemals
+    # eingefuegt — eine fielded Datenbank hat die Eintraege davor schon
+    # ausgefuehrt, und ein verschobener Index laesst sie Migrationen
+    # ueberspringen oder wiederholen.
 
-    # v32 — the old EQ presets on top of the stock-sound voicing (#229).
+    # v33 — the old EQ presets on top of the stock-sound voicing (#229).
     # Speech and Music were partial driver corrections; firmware with the
     # profile corrects the driver itself, so either would stack another
-    # +4-8dB at 250Hz on it. The work is in _fixup_v32.
+    # +4-8dB at 250Hz on it. The work is in _fixup_v33.
     """
-    UPDATE system_config SET value = '32' WHERE key = 'schema_version';
+    UPDATE system_config SET value = '33' WHERE key = 'schema_version';
     """,
 
-    # v33 — whether the boot before this one ended cleanly, from the emOS
+    # v34 — whether the boot before this one ended cleanly, from the emOS
     # kernel log it saved (em_crashlog.is_clean). MediaTek reports every
     # software restart as wdt_by_pass_pwk, so the boot reason alone cannot
     # tell an ordinary reboot from a watchdog reset; this can. 1 clean, 0 not,
@@ -1342,10 +1372,10 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE device_boots ADD COLUMN prev_clean INTEGER;
 
-    UPDATE system_config SET value = '33' WHERE key = 'schema_version';
+    UPDATE system_config SET value = '34' WHERE key = 'schema_version';
     """,
 
-    # v34 — OpenID Connect identity on a user row.
+    # v35 — OpenID Connect identity on a user row.
     #
     # Keyed on (issuer, subject), never on the name: names are editable at the
     # provider, and keying on one would hand a renamed user a fresh account,
@@ -1356,13 +1386,13 @@ MIGRATIONS: list[str] = [
     # account that existed before this migration. The unique index is partial
     # for the reason v18's is: it costs local accounts nothing.
     #
-    # The DDL is in _fixup_v34 rather than here because it must be idempotent:
+    # The DDL is in _fixup_v35 rather than here because it must be idempotent:
     # builds of this change made before upstream claimed v32 and v33 shipped it
     # under those numbers, so a database from one of those already has the
     # columns. SQLite has no
     # ADD COLUMN IF NOT EXISTS.
     """
-    UPDATE system_config SET value = '34' WHERE key = 'schema_version';
+    UPDATE system_config SET value = '35' WHERE key = 'schema_version';
     """,
 ]
 
@@ -1504,7 +1534,7 @@ def _reset_old_eq(cfg: dict) -> bool:
     return changed
 
 
-def _fixup_v32(conn) -> None:
+def _fixup_v33(conn) -> None:
     """
     Reset the old Speech/Music presets to Flat and Speech boost to off, per
     device and fleet. A custom curve is the owner's choice and is left alone,
@@ -1533,7 +1563,7 @@ def _fixup_v32(conn) -> None:
             (json.dumps(cfg),))
 
 
-def _fixup_v34(conn) -> None:
+def _fixup_v35(conn) -> None:
     """Add the OIDC identity columns and their index, unless already there."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
     for column in ("oidc_issuer", "oidc_subject"):
@@ -1545,7 +1575,15 @@ def _fixup_v34(conn) -> None:
 
 
 _MIGRATION_FIXUPS = {11: _fixup_v11, 19: _fixup_v19, 24: _fixup_v24,
-                     25: _fixup_v25, 32: _fixup_v32, 34: _fixup_v34}
+                     # Dieser Fork liegt seit `emos_ver` (Index 24) um EINE
+                     # Migration vor upstream, also verschieben sich alle
+                     # Versionsnummern danach. Die Schluessel sind
+                     # Index+1 = Versionsnummer DIESER Liste, nicht
+                     # upstreams: ihr v25 ist hier v26, ihr v32 ist v33,
+                     # ihr v34 ist v35. Umnummerieren statt uebernehmen,
+                     # weil die gespeicherte schema_version ein Index in
+                     # genau diese Liste ist.
+                     26: _fixup_v26, 33: _fixup_v33, 35: _fixup_v35}
 
 # ─── Connection management ────────────────────────────────────────────────────
 
