@@ -38,7 +38,15 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest, for the CPU baseline step below: Ubuntu
+    # 26.04 has no static qemu at all. Debian dropped the qemu-user-static
+    # source package in August 2025 and 26.04 inherited that, leaving the
+    # name as a virtual package with two providers and no static binaries —
+    # and the check bind-mounts one into the controller image, where a
+    # dynamically linked qemu has none of its libraries. 24.04 still ships
+    # the real thing. Remove the pin once a static qemu is installable
+    # again; a retired runner label fails loudly rather than silently. #405.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
