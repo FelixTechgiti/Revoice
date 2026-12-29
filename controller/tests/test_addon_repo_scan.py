@@ -32,6 +32,23 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # The real add-on configs. Everything else matching the glob is a mistake.
 ADDON_CONFIGS = {"controller/config.yaml", "controller-ea/config.yaml"}
 
+# The one file that matches the glob, is not an add-on config, and CANNOT be
+# renamed: GitHub reads the issue-template router at exactly
+# `.github/ISSUE_TEMPLATE/config.yml` and nowhere else.
+#
+# It is exempt rather than deleted because it does not do the thing this
+# file exists to prevent. The rule, as the docstring states it, is that a
+# `config.*` here parses — and this one does. The incident was
+# `oww_forge/config.template.yml`, whose line 17 is `@PHRASES@` and is not
+# YAML at all, so Supervisor's parser threw on every store scan. A valid
+# document that is simply not an add-on is a quieter case, and the only
+# alternative is giving up the Discord routing links upstream added.
+#
+# Not measured: whether Supervisor's scan descends into `.github` at all.
+# If it is ever seen complaining about this path, delete the file — the
+# links can live in the README.
+UNRENAMEABLE = {".github/ISSUE_TEMPLATE/config.yml"}
+
 # Supervisor globs `config.*`; only these extensions are parsed as YAML/JSON.
 PARSED_SUFFIXES = {".yaml", ".yml", ".json"}
 
@@ -53,7 +70,7 @@ def _candidates():
 
 def test_only_real_add_on_configs_match_supervisors_glob():
     found = {str(p.relative_to(ROOT)) for p in _candidates()}
-    extra = found - ADDON_CONFIGS
+    extra = found - ADDON_CONFIGS - UNRENAMEABLE
     assert not extra, (
         f"these are read by Supervisor as add-on configs and are not one: "
         f"{sorted(extra)}. Rename them so they do not match `config.*` — a "

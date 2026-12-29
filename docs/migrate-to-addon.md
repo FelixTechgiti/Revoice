@@ -282,7 +282,7 @@ innerhalb eines Tages, nicht eines Monats.
 **If an Echo is online but says Waiting for HA,** check that the old controller
 is stopped, then restart Home Assistant. Don't delete the Echo's entry in Home
 Assistant, because your automations use it. If it still waits after a few
-minutes, [ask for help](#if-you-get-stuck).
+minutes, [ask for help](#wenn-du-feststeckst).
 
 ## Fallstricke, an einer Stelle
 

@@ -257,7 +257,7 @@ dem er verbunden ist (oder `not connected`), und wo die Logs liegen.
 ### Der Echo ist im WLAN, verbindet sich aber nie mit dem Controller.
 Der Echo findet den Controller per mDNS, und das überquert weder Subnetze
 noch VLANs. Beide ins selbe Netz stellen, oder dem Echo eine
-[feste Controller-Adresse](configuration.md#controller-adresse) geben. Zum
+[feste Controller-Adresse](configuration.md#static-controller-endpoint) geben. Zum
 Nachsehen die Konsole öffnen und `tail -n 40 /tmp/server.log` laufen lassen:
 wiederholte Zeilen `mDNS: no server found` heißen, dass die Suche das Problem
 ist.

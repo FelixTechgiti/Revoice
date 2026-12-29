@@ -175,7 +175,7 @@ We've confirmed the socket works on the Echo Dot 2nd gen and the Echo Dot
   go to the connected speaker.
 - **Pausing or skipping with the buttons.** Tapping the action button starts a
   request. A Home Assistant automation can pause music when you hold the
-  button, or [when you tap it](configuration.md#make-the-tap-an-event-instead),
+  button, or [when you tap it](configuration.md#aus-dem-antippen-ein-ereignis-machen),
   but then a tap no longer starts a request.
 - **Casting straight from a music app.** The Echo doesn't appear as a speaker
   in the Spotify app, in AirPlay or in Google Cast. Play through Home Assistant

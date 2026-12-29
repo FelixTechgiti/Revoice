@@ -413,7 +413,7 @@ jobs:
         if: steps.changed.outputs.build == 'true'
         run: |
           tools/ci/apt_install.sh qemu-user-static
-          controller/tools/cpu_baseline_check.sh echomuse-controller:pr
+          controller/tools/cpu_baseline_check.sh revoice-controller:pr
 
 
   controller-imports:
@@ -577,7 +577,7 @@ jobs:
       # image ships the bundle the last release built, so a pass that renders it
       # reports on a dashboard nobody is changing.
       - name: Layer this PR's controller source and dashboard onto the published image
-        run: docker build -f uat/Dockerfile -t echomuse-controller:uat .
+        run: docker build -f uat/Dockerfile -t revoice-controller:uat .
       - name: Boot the controller and wait for ready
         run: |
           docker network create em-uat-net
@@ -587,7 +587,7 @@ jobs:
             -e DB_PATH=/app/data/echomuse.db \
             -e DEVICE_APPROVAL=strict \
             -v /tmp/em-uat-data:/app/data \
-            echomuse-controller:uat
+            revoice-controller:uat
           # 90s, the same budget and the same reason as controller-imports: a
           # first start generates the CA and runs every migration on an empty
           # database, the slowest legitimate boot there is.

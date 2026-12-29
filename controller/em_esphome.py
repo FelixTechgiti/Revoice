@@ -765,6 +765,33 @@ class RevoiceSatellite(SatelliteServerProtocol):
                     icon="mdi:microphone-off",
                     device_class="switch",
                 )
+            # Is the Echo audible, and what is making the sound.
+            #
+            # The case this exists for: an amplifier on the Dot's jack that
+            # has to switch its input when the Echo has something to play and
+            # switch back when it stops. Nothing else here can answer that —
+            # the media_player reports what the CONTROLLER sent, and Spotify
+            # Connect, AirPlay and Sendspin play from programs on the device.
+            #
+            # Gated on `audio_state` because that is exactly the firmware that
+            # can see those three. Older firmware runs all of them and cannot
+            # say so, and a sensor reading "off" through a whole album is the
+            # control-that-lies failure this file gates every entity to avoid
+            # — worse here than a missing entity, because the automation
+            # built on it would switch the amplifier AWAY from the music.
+            if self._audio_state_capable:
+                yield api_pb2.ListEntitiesBinarySensorResponse(
+                    object_id="audio",
+                    key=AUDIO_STATE_KEY,
+                    name="Audio",
+                    device_class="sound",
+                )
+                yield api_pb2.ListEntitiesTextSensorResponse(
+                    object_id="audio_source",
+                    key=AUDIO_SOURCE_KEY,
+                    name="Audio Source",
+                    icon="mdi:speaker-play",
+                )
             # Read-only (#438): a writable entity would be a remote unmute.
             # Beside the switch above rather than instead of it: the switch
             # is how HA CLOSES the microphone, this is how HA READS it, and

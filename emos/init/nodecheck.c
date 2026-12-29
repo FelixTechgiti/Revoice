@@ -317,27 +317,40 @@ int main(void)
     ok("node_name takes the last component",
        !strcmp(node_name("/dev/snd/pcmC0D23p"), "pcmC0D23p"), "pcmC0D23p");
 
-    /* Every row of the real table must produce a name sysfs could file it
-     * under, or no class at all. A row whose path ends in a slash, or a prefix
-     * that stopped matching, would resolve nothing and fall back for ever —
-     * exactly the silent no-op this check exists to rule out. */
+    /* There is no table to walk any more. The upstream sync of 2026-12-29
+     * replaced the hand-written `nodes[]` — paths with major/minor numbers
+     * read off a running FireOS device — with an enumeration of
+     * /sys/dev/{char,block}, so the node set comes from the kernel and the
+     * invariant that walk asserted ("every row resolves to a name sysfs can
+     * file it under") is now structural: the names ARE sysfs's.
+     *
+     * What is left worth checking is the resolution itself, which the cases
+     * above cover: every prefix sysfs_class knows, the last-component rule,
+     * and the fallback. Those are still ours to get wrong.
+     *
+     * The paths below stand in for the rows the table used to hold, so a
+     * prefix that stops matching is still caught. */
+    static const char *const former_rows[] = {
+        "/dev/input/event0", "/dev/input/event1", "/dev/input/event2",
+        "/dev/snd/pcmC0D23p", "/dev/snd/controlC0", "/dev/i2c-2",
+    };
     int classed = 0;
-    for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++) {
-        const char *cls = sysfs_class(nodes[i].path);
-        if (!cls)
+    for (unsigned i = 0; i < sizeof former_rows / sizeof former_rows[0]; i++) {
+        if (!sysfs_class(former_rows[i]))
             continue;
         classed++;
-        if (node_name(nodes[i].path)[0] == '\0') {
-            printf("FAIL  row %u (%s) has no name for sysfs\n", i, nodes[i].path);
+        if (node_name(former_rows[i])[0] == '\0') {
+            printf("FAIL  %s has no name for sysfs\n", former_rows[i]);
             failures++;
         }
     }
     char detail[64];
-    snprintf(detail, sizeof detail, "%d of %u rows", classed,
-             (unsigned)(sizeof nodes / sizeof nodes[0]));
+    snprintf(detail, sizeof detail, "%d of %u paths", classed,
+             (unsigned)(sizeof former_rows / sizeof former_rows[0]));
     /* If this ever reads 0, the path prefixes in sysfs_class stopped matching
-     * the table and nothing else would have said so. */
-    ok("the table has rows sysfs can answer for", classed > 0, detail);
+     * anything and nothing else would have said so. */
+    ok("sysfs_class still answers for the node paths this image makes",
+       classed > 0, detail);
 
     gpt_cases();
 

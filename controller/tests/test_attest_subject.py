@@ -57,7 +57,13 @@ def _pushed_images(text: str) -> set[tuple[str, str]]:
     found = set()
     for line in text.splitlines():
         stripped = line.strip()
-        if not stripped.startswith(("tags:", "images:", "src=", "BASE=")):
+        # `outputs:` is buildx's push-by-digest form, which is how the
+        # per-architecture build publishes — without it this reads a
+        # workflow that pushes an image as one that pushes none, and
+        # "pushes nothing" is indistinguishable from "attests the right
+        # thing" to every assertion below.
+        if not stripped.startswith(("tags:", "images:", "src=", "BASE=",
+                                    "outputs:", "repo=")):
             continue
         found.update(_IMAGE.findall(stripped))
     return found

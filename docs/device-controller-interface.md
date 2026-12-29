@@ -216,6 +216,7 @@ bzw. voreingestellte Verhalten.
 | `sendspin_token` | `token`, `clientId`, or `error` | Answer to `sendspin_token_request`. The token (`SP:0…`) carries the device's Sendspin pairing key: the controller hands it to the one waiting request and never logs or stores it |
 | `playback_started` | — | A voice stream's first period has reached the device's ALSA write (only if `playback_start`). The instant playback actually begins, which the controller uses to raise the meter ring instead of estimating it from the prime window; one per playback, in the order the streams were started |
 | `playback_stats` | `periods`, `underruns`, `stats`, `barge?` | One completed speaker stream (a response or announcement), sent once it has drained. `stats` is the delivery margin (`minDepth`, `primeWaitMs`, `recvSpanMs`, `maxGapMs`, `bytesRecv`, from `speaker.StreamStats`); `periods`/`underruns` are also sent flat for controllers that predate `stats`. `barge` is the on-device scorer's `{peak, bar, frames}` over the stream when it scored one |
+| `endpoint_restart_result` | `kind`, `restarted` | Antwort auf `endpoint_restart` (nur mit `endpoint_restart`): was das Gerät TATSÄCHLICH getan hat. Die Entscheidung sagt, was geschehen soll, diese Antwort, was geschehen ist — die beiden gehen auseinander, wenn ein Endpunkt zwischen Gesundheitsbericht und Eintreffen der Nachricht stehen bleibt. Keine Antwort ist nicht `false`: ein Gerät, das still geworden ist, hat nicht gesagt, dass die alte Binärdatei noch läuft |
 | `log` | `level`, `message` | A device log line for the dashboard and support bundles. The controller persists and pushes it |
 | `pong` | `id`, `mono` when answering a `ping` that carried an `id` | Keepalive reply. `id` echoes the ping's; `mono` is the device's monotonic clock in ms (any fixed origin), which the controller maps onto its own to date `capturedMono`. Unsolicited keepalive pongs carry neither |
 
@@ -547,7 +548,8 @@ sich die *Schnittstelle* für das MVP festlegt.
 Die `crown`-Bindings werden hinter einem Go-Build-Tag gebaut, das `server`
 spiegelt (ADR-0001). Das Hardware-Inventar — ALSA-Karten und -Geräte,
 Formate, Pfade der Eingabegeräte, Autostart — steht in
-[echo-show-8-hardware-map.md](echo-show-8-hardware-map.md); dieser Abschnitt
+`echo-show-8-hardware-map.md`, das mit PR #358 kommt und noch nirgends
+liegt; dieser Abschnitt
 hält nur fest, worauf sich die *Schnittstelle* für das MVP festlegt.
 
 **Fähigkeiten fürs MVP** (Teilmenge der des Dots):

@@ -117,9 +117,10 @@ func qSignal(name string) []float64 {
 // qRender plays x through a board's output at a level, as the speaker does,
 // and returns the output at S16 scale. It fails the test if the limiter let
 // anything clip.
-func qRender(t *testing.T, sp board.Speaker, plugged bool, level int, x []float64) []float64 {
+func qRender(t *testing.T, sp board.Speaker, plugged, bypass bool, level int, x []float64) []float64 {
 	t.Helper()
 	params := outchain.DefaultParams()
+	params.GuardBypassOnJack = bypass
 	c := outchain.NewFor(qFs, guardBand(sp.BassGuard), sp.Voicing)
 	c.SetActive(true)
 	c.SetVolume(level)
@@ -280,13 +281,13 @@ func qToneDb(p []float64, f float64) float64 {
 
 func qRound(v float64) float64 { return math.Round(v*100) / 100 }
 
-func qMeasure(t *testing.T, sp board.Speaker, plugged bool) qPath {
+func qMeasure(t *testing.T, sp board.Speaker, plugged, bypass bool) qPath {
 	r := qPath{Loudness: map[string]float64{}, Dist: map[string]float64{}, THD: map[string]float64{}}
 	prog, syl, sine := qSignal("programme"), qSignal("syllable"), qSignal("sine1k")
 	progIn := qSpectrum(prog)
 	for _, lvl := range qLevels {
 		k := fmt.Sprint(lvl)
-		y := qRender(t, sp, plugged, lvl, prog)
+		y := qRender(t, sp, plugged, bypass, lvl, prog)
 		r.Loudness[k] = qRound(qRMSDbfs(y))
 		if lvl == qRefLvl {
 			py := qSpectrum(y)
@@ -294,8 +295,8 @@ func qMeasure(t *testing.T, sp board.Speaker, plugged bool) qPath {
 				r.Response = append(r.Response, qRound(qToneDb(py, f)-qToneDb(progIn, f)))
 			}
 		}
-		r.Dist[k] = qRound(qDistortionDb(qSpectrum(qRender(t, sp, plugged, lvl, syl)), []float64{200, 300}, 100))
-		r.THD[k] = qRound(qDistortionDb(qSpectrum(qRender(t, sp, plugged, lvl, sine)), []float64{1000}, 1000))
+		r.Dist[k] = qRound(qDistortionDb(qSpectrum(qRender(t, sp, plugged, bypass, lvl, syl)), []float64{200, 300}, 100))
+		r.THD[k] = qRound(qDistortionDb(qSpectrum(qRender(t, sp, plugged, bypass, lvl, sine)), []float64{1000}, 1000))
 	}
 	return r
 }
@@ -308,8 +309,15 @@ func TestOutputQuality(t *testing.T) {
 			if plugged {
 				name = b.ID + "/jack"
 			}
-			got[name] = qMeasure(t, b.Hardware.Speaker, plugged)
+			got[name] = qMeasure(t, b.Hardware.Speaker, plugged, false)
 		}
+		// With a plug in AND bassGuardJackBypass on (#231). Both jack paths
+		// are reachable — the key defaults OFF, so the plain "/jack" row
+		// above is what a device does unless somebody turns the bypass on —
+		// and the ratchet has to notice either of them changing. Measuring
+		// only one would leave the default silently unwatched, which is the
+		// path every device is on.
+		got[b.ID+"/jack+bypass"] = qMeasure(t, b.Hardware.Speaker, true, true)
 	}
 
 	// Bounds first: they hold even when the baseline is being rewritten.

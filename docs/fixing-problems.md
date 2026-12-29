@@ -106,7 +106,7 @@ set it back to **Fleet**. Then select the **Push config** button.
 5. **Check that it can listen.** On the Echo's card, open the **Config**
    tab and find the **02 Wake word** section. Scroll down inside that
    section to the **Wake word detection** setting, which is pictured in
-   [Quick Start Stage 8](quickstart.md#stage-8--talk-to-it). The line
+   [Schnellstart, Schritt 6](quickstart.md#schritt-6--mit-ihm-sprechen). The line
    under that setting should read **Now: listening privately**. With
    **On the controller**, it reads **Now: streaming continuously to the
    controller** instead, and that's fine for this check too.
@@ -373,7 +373,7 @@ The Echo must also be able to reach the controller from the new network.
 That works in either of two cases:
 
 - The new network is the same network that Home Assistant is on.
-- You've set a [controller address](quickstart.md#stage-3--tell-the-echo-where-the-controller-is-only-if-it-cant-find-it),
+- You've set a [controller address](configuration.md#static-controller-endpoint),
   and your router's firewall lets the Echo reach Home Assistant on TCP
   ports 8767 and 8770. TCP ports are numbered connection points on a
   machine, and the firewall has to allow these two.
@@ -390,7 +390,7 @@ That works in either of two cases:
 > emOS update: it writes the boot partition again, and if the boot
 > partition is damaged, the Echo can't start. Keep the Echo powered while
 > it runs ([Quick Start Stage 5, step
-> 8](quickstart.md#step-8-configure-wifi)).
+> 8](quickstart.md#schritt-1--den-dot-rooten-einmalig-pro-gerät)).
 >
 > Move one Echo at a time.
 
@@ -425,7 +425,7 @@ The plan depends on how your Echoes find the controller:
   itself, whatever Home Assistant's address is. The dashboard calls this
   **mDNS**: devices announcing themselves on the local network.
 - An Echo on a separate network uses the **Controller address** list you
-  set in [Quick Start Stage 3](quickstart.md#stage-3--tell-the-echo-where-the-controller-is-only-if-it-cant-find-it).
+  set in [Quick Start Stage 3](configuration.md#static-controller-endpoint).
 
 To check which you have, open **Settings → Config → 05 Advanced →
 Controller address**. If you never set an address, the setting reads
@@ -452,7 +452,7 @@ connects as soon as the controller appears.
 4. If Home Assistant's address changed, check the **Controller LAN IP
    address** setting. It's in Home Assistant itself, on the EchoMuse
    App's **Configuration** tab under **Settings → Apps → EchoMuse**
-   ([Quick Start Stage 1](quickstart.md#stage-1--install-the-echomuse-app)).
+   ([Schnellstart, Schritt 2](quickstart.md#schritt-2--den-controller-starten)).
    That's a different place from the dashboard's Config tab. If you set an address
    there, change it to the new address and restart the App. If the
    setting is empty, restart the App anyway so that it picks up the new
@@ -480,7 +480,7 @@ ESPHome entry still points at the old address. ESPHome is the Home
 Assistant integration that connects to the Echoes. To fix it, go to
 **Settings → Devices & services → ESPHome** in Home Assistant, delete that
 Echo's entry, and add it again ([Quick Start Stage
-7](quickstart.md#stage-7--add-the-echo-to-home-assistant)). Home Assistant
+7](quickstart.md#schritt-5--mit-home-assistant-verbinden)). Home Assistant
 may give the re-added Echo new entity IDs, which are the names automations
 use for the Echo. So check any automation that uses the Echo, such as
 [quiet hours](#quiet-hours-stop-an-echo-listening-overnight).
@@ -505,7 +505,7 @@ the Echoes a controller address as described above.
 > is the full setup wizard over USB, from step 1, with the Echo in TWRP.
 > TWRP is the recovery mode used during setup. That run writes the boot
 > partition again ([Quick Start Stage 5, step
-> 8](quickstart.md#step-8-configure-wifi)).
+> 8](quickstart.md#schritt-1--den-dot-rooten-einmalig-pro-gerät)).
 
 If you also want to change the WiFi name or password, do it after the
 router swap, as a separate move. Move one Echo at a time, with both the

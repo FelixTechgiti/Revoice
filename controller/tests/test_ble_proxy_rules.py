@@ -151,7 +151,12 @@ def test_controller_and_device_announce_the_same_name():
     assert "ble_connect" in em_wire.CONTROLLER_FEATURES
     go = (CONTROLLER.parent / "device/internal/client/control.go").read_text()
     assert 'const FeatureBleConnect = "ble_connect"' in go
-    assert '"ble_connect"}' in go.split("func capabilities()")[1].split("return caps")[0]
+    # In the UNCONDITIONAL list, not merely somewhere in the function: the
+    # closing brace used to stand in for that because ble_connect was last,
+    # and the merge of 2026-12-29 put other names after it.
+    static = go.split("func capabilities()")[1].split("}")[0]
+    assert '"ble_connect",' in static or '"ble_connect"}' in static, (
+        "ble_connect is no longer announced unconditionally")
 
 
 def test_frames_go_only_to_a_device_that_announced_it():

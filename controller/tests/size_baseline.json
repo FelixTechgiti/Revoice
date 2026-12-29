@@ -2,7 +2,7 @@
  "files": {
   "em_db.py": 3913,
   "em_device.py": 1549,
-  "em_esphome.py": 3552
+  "em_esphome.py": 3579
  },
  "functions": {
   "em_barge_watcher.barge_watcher": 293,
@@ -12,7 +12,7 @@
   "em_device_view.merge_device": 211,
   "em_esphome.RevoiceSatellite._handle_voice_event": 230,
   "em_esphome.RevoiceSatellite._stream_mic_audio": 386,
-  "em_esphome.RevoiceSatellite.handle_message": 529,
+  "em_esphome.RevoiceSatellite.handle_message": 556,
   "em_esphome.RevoiceSatellite.run_esphome_voice_turn": 378,
   "em_ota._run_update_locked": 244,
   "em_planes.handle_data": 207,

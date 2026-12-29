@@ -207,7 +207,7 @@ You'll need Home Assistant or the EchoMuse dashboard for these.
 #### Settings that change what this page describes
 
 - **The action button does something else:**
-  [Make the tap an event instead](configuration.md#make-the-tap-an-event-instead).
+  [Make the tap an event instead](configuration.md#aus-dem-antippen-ein-ereignis-machen).
 - **The wake word doesn't interrupt a reply:** check that
   [Barge-in](configuration.md#barge-in) is on, as it is by default.
 - **The wake word doesn't interrupt an announcement:** check that Barge-in is on

@@ -103,7 +103,7 @@ the dashboard becomes its admin. Anyone else sees only the Status,
 Activity, Config and Logs tabs, and can't change anything until you
 promote them under **Settings → Users**. An Echo that's waiting for
 approval shows only the approval form; see
-[Quick Start Stage 6](quickstart.md#stage-6--approve-the-echo).
+[Schnellstart, Schritt 4](quickstart.md#schritt-4--dein-gerät-freigeben).
 
 ---
 
@@ -269,7 +269,7 @@ If it stays on **Waiting for HA**, either Home Assistant hasn't added the
 Echo, or Home Assistant holds an old entry for the Echo. In Home
 Assistant, go to **Settings → Devices & services**. Add the Echo if it's
 offered, or delete its old entry under **ESPHome** and add it again
-([Quick Start Stage 7](quickstart.md#stage-7--add-the-echo-to-home-assistant)).
+([Quick Start Stage 7](quickstart.md#schritt-5--mit-home-assistant-verbinden)).
 ESPHome is the Home Assistant integration that connects to the Echoes.
 
 #### Link row (encryption)
@@ -479,7 +479,7 @@ When the **Save wake-word samples** setting is turned on in the **02 Wake
 word** section, a list of clips appears under the turns. You label these
 clips to train a custom wake word. The setting is available only when
 detection is set to **On the controller**.
-[configuration.md](configuration.md#wake-word-sample-capture) has more.
+[configuration.md](configuration.md#wakeword-beispiele-sammeln) has more.
 
 ### When to worry
 

@@ -87,7 +87,7 @@ When you press a volume button, part of the ring lights up blue-green for about
 two seconds. The louder the Echo is, the more of the ring lights up.
 
 Changing the volume from Home Assistant doesn't light the ring, unless someone
-has turned on the [Remote volume arc](configuration.md#remote-volume-arc)
+has turned on the [Remote volume arc](configuration.md#fernpegel-bogen)
 setting.
 
 ## An alarm and a fast pulse: a timer
@@ -145,7 +145,7 @@ as an admin to the EchoMuse dashboard, the web page that manages your Echoes.
 ## White or violet: someone is setting it up
 
 - **A slow white pulse**: the Echo is waiting for an admin to
-  [approve it](quickstart.md#stage-6--approve-the-echo) in the dashboard. Every
+  [approve it](quickstart.md#schritt-4--dein-gerät-freigeben) in the dashboard. Every
   new Echo does this.
 - **A violet pulse**: someone selected **Identify** in the dashboard to find out
   which Echo this is. It stops after 30 seconds. Until then, the ring shows
@@ -187,7 +187,7 @@ it another few minutes, then tell whoever set it up that an update failed.
 
 - **The two bottom lights keep pulsing for more than two minutes.** The Echo
   doesn't know your WiFi's details, and waits like this until someone
-  [adds them](quickstart.md#step-8-configure-wifi).
+  [adds them](quickstart.md#schritt-1--den-dot-rooten-einmalig-pro-gerät).
 - **The two bottom lights turn red.** The Echo has tried for two minutes and
   can't join the WiFi. It keeps trying, so check that the WiFi is on. If its
   name or password has changed, follow
@@ -196,7 +196,7 @@ it another few minutes, then tell whoever set it up that an update failed.
   a blue ring for more than a minute.** Something on the Echo didn't start. Don't
   keep unplugging it and plugging it back in, because that can make it harder to
   repair. Ask whoever set it up to follow
-  [the recovery steps](rooting.md#recovery).
+  [the recovery steps](rooting.md#wiederherstellung).
 
 If none of this helps, [ask for help](fixing-problems.md#get-help-with-a-problem).
 
@@ -218,7 +218,7 @@ still runs Amazon's FireOS may look different while it starts.
 - **Hold for seven seconds** when the Echo needs pairing. At any other time,
   this is the same as any other hold.
 
-A tap can [run an automation too](configuration.md#make-the-tap-an-event-instead),
+A tap can [run an automation too](configuration.md#aus-dem-antippen-ein-ereignis-machen),
 but then it no longer starts a request.
 
 #### Volume buttons (+ and −)
@@ -230,7 +230,7 @@ never turn the Echo completely silent.
 
 If nothing is playing, you hear a short beep at the new volume. You can turn the
 beep off with the **Volume button sound** setting, described under
-[Volume](configuration.md#volume).
+[Volume](configuration.md#lautstärke).
 
 #### Mute button (the crossed-out microphone)
 
