@@ -19,6 +19,7 @@ import em_crashlog
 import em_db as db
 import em_dbwriter
 import em_emos_ota
+import em_endpoint_sync
 import em_events
 import em_oww_assets
 import em_oww_sync
@@ -243,6 +244,13 @@ async def _reconcile_payloads(device_id: str, live) -> bool:
         ("oww assets", lambda: em_oww_sync.reconcile(device_id, live)),
         ("start script", lambda: em_payloads.sync_start_script(live, device_id)),
         ("controller address", lambda: em_payloads.sync_endpoints(live, device_id)),
+        # The fourth payload: the endpoint binaries themselves, so Spotify
+        # Connect and AirPlay need no hand-uploaded file. Gated per device on
+        # its OWN toggle rather than on a release existing — pushing ~9MB to
+        # every Dot because somebody cut a release spends a link measured at
+        # 5-7% packet loss on a program nobody asked to run.
+        ("endpoint binaries",
+         lambda: em_endpoint_sync._sync_endpoint_bins(live, device_id)),
     ]
     # The debloat payload is Android-only: a pm-hide list and a Magisk
     # service.d script. emOS has neither a package manager nor Magisk, so

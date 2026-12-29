@@ -109,8 +109,8 @@ def test_the_arbitration_loser_gets_its_ring_put_back_to_rest():
     code = "\n".join(
         line for line in cede.splitlines() if not line.lstrip().startswith("#")
     )
-    assert "leds_off(device)" in code, \
-        "a ceding device must be told to darken its ring"
+    assert "leds_idle(device)" in code, \
+        "a ceding device must be put back to rest (leds_idle, not leds_off: HA's light owns the resting colour)"
     assert "leds_turn_end" not in code, \
         "the loser had no turn, so it gets plain off, not an outcome cue"
 
@@ -134,4 +134,4 @@ def test_the_private_path_darkens_a_loser_and_cues_a_device_with_no_ha():
     standdown = code[code.index("if not serves:"):code.index("else:")]
     cede = code[code.index("else:"):]
     assert "em_leds.leds_turn_end(device)" in standdown
-    assert "leds_off(device)" in cede and "leds_turn_end" not in cede
+    assert "leds_idle(device)" in cede and "leds_turn_end" not in cede

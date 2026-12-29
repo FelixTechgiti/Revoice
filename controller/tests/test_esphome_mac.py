@@ -182,27 +182,37 @@ def test_migrations_are_append_only():
     rather than edited — which is the mistake this guards, and the one that
     broke every stats write and disconnect-looped the fleet when it happened.
     """
-    assert len(db.MIGRATIONS) == 34
-    # v34 is its own entry (OIDC identity, added by _fixup_v34), not appended
-    # onto v33.
-    assert db._MIGRATION_FIXUPS[34].__name__ == "_fixup_v34"
-    assert "34" in db.MIGRATIONS[33] and "oidc" not in db.MIGRATIONS[32]
-    # v33 is its own entry (prev_clean), not appended onto v32.
-    assert "prev_clean" in db.MIGRATIONS[32]
-    assert "prev_clean" not in db.MIGRATIONS[31]
-    # v30 is its own entry (emos_version, emos_build), not appended onto v29.
-    assert "emos_version" in db.MIGRATIONS[29]
-    assert "emos_version" not in db.MIGRATIONS[28]
-    # v29 is its own entry (wake_samples), not appended onto v28.
-    assert "wake_samples" in db.MIGRATIONS[28]
-    assert "wake_samples" not in db.MIGRATIONS[27]
-    # v28 is its own entry (device_boots, device_wear), not appended onto v27.
-    assert "device_wear" in db.MIGRATIONS[27]
-    assert "device_boots" in db.MIGRATIONS[27]
-    assert "device_boots" not in db.MIGRATIONS[26]
-    # v27 is its own entry (token_confirmed_at), not appended onto v26.
-    assert "token_confirmed_at" in db.MIGRATIONS[26]
-    assert "token_confirmed_at" not in db.MIGRATIONS[25]
+    # 35, not upstream's 34: this fork inserted `emos_ver` at index 24, so
+    # every later schema version is one ahead. The number is still pinned
+    # deliberately — bumping it is the moment somebody adding a migration has
+    # to confirm they APPENDED rather than edited.
+    assert len(db.MIGRATIONS) == 35
+    # v35 is its own entry (OIDC identity, added by _fixup_v35), not appended
+    # onto v34.
+    assert db._MIGRATION_FIXUPS[35].__name__ == "_fixup_v35"
+    assert "35" in db.MIGRATIONS[34] and "oidc" not in db.MIGRATIONS[33]
+    # Indices from here up are ONE AHEAD of upstream's: the fork inserted
+    # emos_ver at index 24, so every migration after it shifted.
+    #
+    # v34 is its own entry (prev_clean), not appended onto v33.
+    assert "prev_clean" in db.MIGRATIONS[33]
+    assert "prev_clean" not in db.MIGRATIONS[32]
+    # v31 is its own entry (emos_version, emos_build), not appended onto v30.
+    assert "emos_version" in db.MIGRATIONS[30]
+    assert "emos_version" not in db.MIGRATIONS[29]
+    # v30 is its own entry (wake_samples), not appended onto v29.
+    assert "wake_samples" in db.MIGRATIONS[29]
+    assert "wake_samples" not in db.MIGRATIONS[28]
+    # v25 is the fork's own insertion, and the reason for the shift.
+    assert "emos_ver" in db.MIGRATIONS[24]
+    assert "emos_ver" not in db.MIGRATIONS[23]
+    # v29 is its own entry (device_boots, device_wear), not appended onto v28.
+    assert "device_wear" in db.MIGRATIONS[28]
+    assert "device_boots" in db.MIGRATIONS[28]
+    assert "device_boots" not in db.MIGRATIONS[27]
+    # v28 is its own entry (token_confirmed_at), not appended onto v27.
+    assert "token_confirmed_at" in db.MIGRATIONS[27]
+    assert "token_confirmed_at" not in db.MIGRATIONS[26]
     assert "esphome_mac" in db.MIGRATIONS[18]
     assert "esphome_mac" not in db.MIGRATIONS[17]
     # v20 is its own entry and did not get appended onto v19's.

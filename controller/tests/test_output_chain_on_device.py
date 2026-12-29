@@ -64,9 +64,27 @@ def _builds_a_chain(fn) -> bool:
 
 
 def _reads_the_gate(fn) -> bool:
-    # An Attribute node, so a comment or docstring naming it cannot pass.
-    return any(isinstance(n, ast.Attribute) and n.attr == "output_chain_on_device"
-               for n in ast.walk(fn))
+    """Either spelling of the one question.
+
+    `device.output_chain_on_device` asks it of a Device; upstream's
+    `em_outchain.controller_shapes(capabilities)` asks it of a capability
+    list, which is what a path holding no Device has. Both resolve to the
+    announced `output_chain` capability — test_the_gate_is_the_capability_
+    the_device_announces pins the first and
+    tests/test_outchain_standdown.py the second — so a guard that knew only
+    one of them would report a correctly gated path as ungated, and the
+    obvious fix for that is to delete the gate.
+
+    Attribute and Call nodes, so a comment or docstring naming either cannot
+    pass.
+    """
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Attribute) and n.attr == "output_chain_on_device":
+            return True
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and n.func.attr == "controller_shapes"):
+            return True
+    return False
 
 
 def test_every_playback_path_that_builds_a_chain_checks_the_gate():

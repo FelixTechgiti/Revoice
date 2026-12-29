@@ -41,6 +41,7 @@ import em_emos_ota
 import em_endpoint_bins
 import em_endpoint_release
 import em_endpoint_restart
+import em_endpoint_sync
 import em_esphome
 import em_events
 import em_http
@@ -219,24 +220,6 @@ async def _post_device_exec(request: web.Request) -> web.Response:
     output = await _shell_run(live, cmd, timeout=timeout)
     return _ok({"output": output, "cmd": cmd})
 
-async def _read_endpoint_status(live, k) -> dict | None:
-    """
-    Ask the device what is at the binary's path, in Report()'s own shape.
-
-    This is a READ, not a claim. An install that assumed its own success
-    would report a file as runnable on the strength of the controller's
-    chmod having exited 0, and the executable bit is the entire gate — so
-    the answer comes from the device, over the same shell plane the bytes
-    went down.
-
-    None means the shell said nothing we understand, and callers must leave
-    the previous status alone rather than record "not installed": a verified
-    transfer followed by an unreadable stat is a link problem, and writing a
-    guess there would undo a successful install in the dashboard.
-    """
-    out = await _shell_run(live, em_endpoint_bins.stat_command(k), timeout=30.0)
-    return em_endpoint_bins.parse_stat(out)
-
 @auth.require_admin
 async def _get_endpoint_binaries(request: web.Request) -> web.Response:
     """
@@ -251,7 +234,7 @@ async def _get_endpoint_binaries(request: web.Request) -> web.Response:
     # "is this the published build?" had no answer anywhere, which is how a
     # store holding a binary superseded months ago looked identical to one
     # holding the current one.
-    release = await _fetch_latest_endpoints_release()
+    release = await em_endpoint_sync._fetch_latest_endpoints_release()
     prov = em_endpoint_release.read_provenance()
     tag = (release or {}).get("tag")
     return _ok({
@@ -261,7 +244,7 @@ async def _get_endpoint_binaries(request: web.Request) -> web.Response:
             {"kind": k.key, "label": k.label, "filename": k.filename,
              "dest": k.dest, "source": k.source,
              **em_endpoint_release.published_state(tag, prov, store, k.key,
-                                                   _endpoint_digests)}
+                                                   em_endpoint_sync._endpoint_digests)}
             for k in em_endpoint_bins.KINDS.values()
         ],
     })
@@ -294,7 +277,7 @@ async def _post_endpoint_use_published(request: web.Request) -> web.Response:
     if k is None:
         return _error("unknown_kind", "No such endpoint binary", 404)
 
-    release = await _fetch_latest_endpoints_release(force=True)
+    release = await em_endpoint_sync._fetch_latest_endpoints_release(force=True)
     if release is None:
         return _error(
             "no_release",
@@ -317,7 +300,7 @@ async def _post_endpoint_use_published(request: web.Request) -> web.Response:
 
     loop = asyncio.get_event_loop()
     try:
-        await loop.run_in_executor(None, _write_endpoint_store, k, data)
+        await loop.run_in_executor(None, em_endpoint_sync._write_endpoint_store, k, data)
     except OSError as e:
         return _error("store_failed", f"Could not write the store: {e}", 500)
 
@@ -423,95 +406,7 @@ async def _get_device_endpoint_bins(request: web.Request) -> web.Response:
                       for k in em_endpoint_bins.KINDS.values()],
     })
 
-# Waiters for `endpoint_restart_result`, keyed (device_id, kind).
-#
-# The device answers whether it ACTUALLY restarted something, and that answer
-# is the one worth reporting: the decision below says what should happen, the
-# reply says what did. They come apart when an endpoint stops between the
-# health report and the message arriving — rare, and precisely the case where
-# a confident sentence would be wrong.
-_endpoint_restart_waiters: dict[tuple[str, str], asyncio.Future] = {}
 
-# How long to wait for it. One control-plane round trip on a fleet whose
-# measured idle RTT is milliseconds; long enough to absorb the excursions
-# seen on this hardware, short enough that a device which ignored the message
-# does not hold an HTTP request open.
-ENDPOINT_RESTART_TIMEOUT_S = 5.0
-
-async def _ask_endpoint_restart(live, kind: str) -> bool | None:
-    """
-    Ask the device to re-execute one endpoint; report what it says it did.
-
-    None means it never answered, which is NOT False: a device that went
-    quiet has not told us the old binary is still running, and saying so
-    would be inventing the half of the story that is missing.
-    """
-    key = (live.device_id, kind)
-    loop = asyncio.get_event_loop()
-    fut = loop.create_future()
-    _endpoint_restart_waiters[key] = fut
-    try:
-        await live.send_control({"type": "endpoint_restart", "kind": kind})
-        return await asyncio.wait_for(fut, timeout=ENDPOINT_RESTART_TIMEOUT_S)
-    except asyncio.TimeoutError:
-        log.warning(f"[api] [{live.device_id}] endpoint_restart({kind}) "
-                    f"went unanswered")
-        return None
-    except Exception as e:
-        log.warning(f"[api] [{live.device_id}] endpoint_restart({kind}) "
-                    f"failed: {e}")
-        return None
-    finally:
-        _endpoint_restart_waiters.pop(key, None)
-
-async def _restart_after_install(device_id: str, k) -> tuple[bool | None, str]:
-    """
-    Make the binary just installed the one that is RUNNING, or say why not.
-
-    Shared by both install paths, and it exists because for a while only one
-    of them did this. A rename replaces a directory entry, not the inode a
-    process is executing, so an install over a running endpoint reports
-    success, matches md5, and leaves the old code running indefinitely — and
-    the only symptom is that the thing you installed it for still does not
-    work. The hand-clicked install had the restart; the automatic on-connect
-    sync did not, which is the path that installs on most devices most of the
-    time.
-
-    Measured on Studio 2026-09-11: shairport-sync 1.1.0 landed at 17:56 and
-    the receiver was still 3h8m into the 1.0.0 inode afterwards, with the
-    dashboard, the md5 and the device's own stat all reporting the new file.
-    That is the failure `endpoint_restart` was built to end, arriving through
-    the other door.
-
-    Returns what the device said it did — never what we asked for. None means
-    it did not answer, which is not False.
-    """
-    live = _live(device_id)
-    health = (getattr(live, "endpoint_health", None) or {}) if live else {}
-    decision = em_endpoint_restart.decide(
-        kind=k.key,
-        capable=bool(live and getattr(live, "endpoint_restart_capable", False)),
-        health=health.get(k.key),
-        audio_source=getattr(live, "local_audio_source", None) if live else None,
-    )
-    restarted = None
-    if decision.restart and live is not None:
-        restarted = await _ask_endpoint_restart(live, k.key)
-        if restarted is False:
-            # It had nothing to restart after all — something stopped between
-            # the health report and the message. Not a failure, but the
-            # sentence decision.reason carries would have been untrue.
-            note = (f"{k.key} had already stopped, so the new binary will be "
-                    f"used when it next starts.")
-        elif restarted is None:
-            note = (f"{k.key} did not answer the restart, so it may still be "
-                    f"running the previous binary. Toggle it off and on.")
-        else:
-            note = decision.reason
-    else:
-        note = decision.reason
-    await _push_log_event(device_id, "info", "controller", note)
-    return restarted, note
 
 @auth.require_admin
 async def _post_device_endpoint_bin(request: web.Request) -> web.Response:
@@ -588,7 +483,7 @@ async def _post_device_endpoint_bin(request: web.Request) -> web.Response:
     # nothing will read it, and the dashboard would show the toggle still
     # disabled after an install that genuinely worked.
     live = _live(device_id)
-    status = await _read_endpoint_status(live, k) if live is not None else None
+    status = await em_endpoint_sync._read_endpoint_status(live, k) if live is not None else None
     if status is not None and live is not None:
         # MERGED, not assigned. nqptp's state lives inside the receiver's
         # status object, so writing the stat of /data/local/bin/nqptp over
@@ -604,7 +499,7 @@ async def _post_device_endpoint_bin(request: web.Request) -> web.Response:
                           f"{k.filename} installed at {k.dest}")
 
     # Make the new binary the one running, or say why it is not.
-    restarted, note = await _restart_after_install(device_id, k)
+    restarted, note = await em_endpoint_sync._restart_after_install(device_id, k)
 
     return _ok({
         "kind":     k.key,
@@ -622,65 +517,14 @@ async def _post_device_endpoint_bin(request: web.Request) -> web.Response:
         "state":    em_endpoint_bins.device_state(k, live),
     })
 
-_endpoint_release_cache: Optional[dict] = None
 
-_endpoint_release_ts: float = 0.0
 
 # {kind: {sha256: tag}} over every endpoints release seen, so a stored binary
 # can be recognised as a published build without provenance and without
 # downloading anything. Cached beside the selected release because both
 # readers — the panel and the refresh — need it, and it is built from the
 # FULL list that only the poll sees.
-_endpoint_digests: dict = {}
 
-ENDPOINT_POLL_TTL = 3600.0
-
-async def _fetch_latest_endpoints_release(force: bool = False) -> Optional[dict]:
-    """
-    The newest `endpoints-v*` release carrying BOTH binaries.
-
-    A separate function with a separate cache, for the reason
-    `_fetch_latest_emos_release` is: the three selectors pick on opposite
-    things, and one cache holding whichever kind was asked for last answers
-    the wrong question half the time. The tag namespaces make it safe in
-    every direction — `endpoints-v1.0.0` does not `startswith("v")`, so the
-    firmware poller cannot see it either.
-    """
-    global _endpoint_release_cache, _endpoint_release_ts, _endpoint_digests
-    if (not force and _endpoint_release_cache is not None
-            and (time.monotonic() - _endpoint_release_ts) < ENDPOINT_POLL_TTL):
-        return _endpoint_release_cache
-
-    repo = db.get_config("github_repo", em_releases.DEFAULT_GITHUB_REPO)
-    releases = await em_releases._github_releases(repo, "endpoint releases")
-    if releases is None:
-        # The PREVIOUS answer, not None. A failed poll is not evidence that the
-        # release went away, and returning None here would make every network
-        # blip look like "no binaries are published" to everything downstream.
-        return _endpoint_release_cache
-
-    # Built from the whole list rather than the selection: the case worth
-    # recognising is a store holding an OLDER published build, which is
-    # invisible if only the newest release is indexed.
-    _endpoint_digests = em_endpoint_release.digest_index(releases)
-    picked = em_endpoint_release.select(releases)
-    if picked is not None:
-        _endpoint_release_cache = picked
-        _endpoint_release_ts = time.monotonic()
-    return picked or _endpoint_release_cache
-
-def _write_endpoint_store(k, data: bytes) -> None:
-    """
-    Put one binary into the store atomically. `.part` then rename, so a
-    refresh interrupted half way cannot leave a truncated program where the
-    install path will find one and push it to a device.
-    """
-    directory = em_endpoint_bins.store_dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    dest = em_endpoint_bins.store_path(k)
-    tmp = dest.parent / (dest.name + ".part")
-    tmp.write_bytes(data)
-    os.replace(tmp, dest)
 
 @auth.require_admin
 async def _get_device_emos(request: web.Request) -> web.Response:

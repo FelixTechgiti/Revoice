@@ -34,8 +34,8 @@ def _thermal_entities() -> str:
 
 def test_the_keys_are_appended():
     code = _sources.all_code()
-    assert re.search(r"^CPU_TEMP_KEY\s*=\s*5$", code, re.M)
-    assert re.search(r"^MAX_TEMP_KEY\s*=\s*6$", code, re.M)
+    assert re.search(r"^CPU_TEMP_KEY\s*=\s*9$", code, re.M)
+    assert re.search(r"^MAX_TEMP_KEY\s*=\s*10$", code, re.M)
 
 
 def test_the_entities_are_gated_on_the_capability():
