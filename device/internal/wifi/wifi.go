@@ -82,10 +82,10 @@ const (
 	androidConf = "/data/misc/wifi/wpa_supplicant.conf"
 	emosConf    = "/data/emos/wpa.conf"
 	// Beside the firmware's other state, so one directory holds all of it.
-	markerPath = "/data/local/etc/echomuse/wifi_pending"
+	markerPath = "/data/local/etc/revoice/wifi_pending"
 	// Where firmware before 2026-11 kept it. A change in flight across an
 	// OTA leaves it there, so it is read and cleared as well.
-	legacyMarkerPath = "/data/local/tmp/echomuse_wifi_pending"
+	legacyMarkerPath = "/data/local/tmp/revoice_wifi_pending"
 
 	// Fallback, and the default on FireOS. Mirrors WPA_CTRL_DEFAULT in
 	// emos/init/init.c; the real value comes from sockDir.
@@ -192,13 +192,13 @@ func confPaths() (read, write string) {
 // one FireOS may clobber, read back on the boot that already lost the current.
 func backupPath() string {
 	_, write := confPaths()
-	return write + ".echomuse-bak"
+	return write + ".revoice-bak"
 }
 
 // legacyBackupPath is where pre-upgrade firmware wrote it. The marker outlives
 // an OTA, so without this a change in flight across one keeps the UNCONFIRMED
 // network while its backup sits unread.
-func legacyBackupPath() string { return androidConfP + ".echomuse-bak" }
+func legacyBackupPath() string { return androidConfP + ".revoice-bak" }
 
 // sockDir reads the control socket directory out of the conf. Not a constant:
 // em-wifi declares /data/emos/sockets and a wizard-provisioned device Android's,
@@ -388,7 +388,7 @@ func composeConf(ssid []byte, psk string) string {
 	if !onEmOS() {
 		lines = append(lines,
 			"driver_param=use_p2p_group_interface=1",
-			"device_name="+getprop("ro.product.name", "echomuse"),
+			"device_name="+getprop("ro.product.name", "revoice"),
 			"manufacturer="+getprop("ro.product.manufacturer", "Amazon"),
 			"model_name="+getprop("ro.product.model", "AEOBC"),
 			"model_number="+getprop("ro.product.model", "AEOBC"),

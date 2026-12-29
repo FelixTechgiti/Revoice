@@ -153,10 +153,10 @@ func TestBackupSitsBesideTheConfItBacksUp(t *testing.T) {
 
 	// On emOS it moves into our namespace; RecoverIfPending reads both.
 	onBase(t, platform.EmOS, "", "ctrl_interface=x\n")
-	if got, want := backupPath(), emosConfP+".echomuse-bak"; got != want {
+	if got, want := backupPath(), emosConfP+".revoice-bak"; got != want {
 		t.Errorf("emos: backup %q, want %q", got, want)
 	}
-	if got, want := legacyBackupPath(), androidConfP+".echomuse-bak"; got != want {
+	if got, want := legacyBackupPath(), androidConfP+".revoice-bak"; got != want {
 		t.Errorf("emos: legacy backup %q, want %q", got, want)
 	}
 }

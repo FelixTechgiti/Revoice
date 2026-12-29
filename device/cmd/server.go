@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/wilbowes/EchoMuse/internal/aec"
+	"github.com/wilbowes/EchoMuse/internal/airplay"
+	"github.com/wilbowes/EchoMuse/internal/androidsvc"
 	"github.com/wilbowes/EchoMuse/internal/bindings/als"
 	internalbuttons "github.com/wilbowes/EchoMuse/internal/bindings/buttons"
 	"github.com/wilbowes/EchoMuse/internal/bindings/jack"
@@ -30,12 +32,21 @@ import (
 	"github.com/wilbowes/EchoMuse/internal/bindings/mixer"
 	"github.com/wilbowes/EchoMuse/internal/bindings/speaker"
 	"github.com/wilbowes/EchoMuse/internal/bluetooth"
+	"github.com/wilbowes/EchoMuse/internal/bootlog"
 	"github.com/wilbowes/EchoMuse/internal/client"
 	"github.com/wilbowes/EchoMuse/internal/config"
 	"github.com/wilbowes/EchoMuse/internal/cue"
+	"github.com/wilbowes/EchoMuse/internal/hostname"
 	"github.com/wilbowes/EchoMuse/internal/listen"
+	"github.com/wilbowes/EchoMuse/internal/logrelay"
+	"github.com/wilbowes/EchoMuse/internal/loopback"
+	"github.com/wilbowes/EchoMuse/internal/mcast"
+	"github.com/wilbowes/EchoMuse/internal/mdnsannounce"
+	"github.com/wilbowes/EchoMuse/internal/musicplane"
+	"github.com/wilbowes/EchoMuse/internal/netfilter"
 	"github.com/wilbowes/EchoMuse/internal/platform"
 	"github.com/wilbowes/EchoMuse/internal/server"
+	"github.com/wilbowes/EchoMuse/internal/spotify"
 	"github.com/wilbowes/EchoMuse/internal/wakeword"
 	"github.com/wilbowes/EchoMuse/internal/wakeword/shadow"
 	"github.com/wilbowes/EchoMuse/internal/wifi"
@@ -95,12 +106,38 @@ func main() {
 		}
 	}
 	log.SetOutput(os.Stdout)
-	log.Printf("EchoMuse %s starting", client.Version)
+	log.Printf("Revoice %s starting", client.Version)
+
+	// One line per process start on /data, and it is the version rather than
+	// anything else because that is the field the supervisor cannot supply.
+	// start_server.sh already records `start pid=… slot=server_a`, but a slot
+	// name says which symlink was followed, not what is in it — so after an
+	// OTA that appears to have worked, the persistent record could say a
+	// device restarted and never what it restarted INTO. The rest of this
+	// file's firmware lines are faults; this is what dates them.
+	bootlog.Appendf("%s starting", client.Version)
 	// Before anything dials: emOS has no netd for bionic's resolver.
 	platform.UseResolverFor(net.DefaultResolver, platform.Base())
 
 	deviceID := client.GetSerialNo()
 	log.Printf("Device ID: %s", deviceID)
+
+	// Before ANYTHING that publishes an mDNS record, which on this device is
+	// both streaming endpoints. A responder publishes its service with an SRV
+	// target of `<hostname>.local`, and the Echo boots reporting `localhost`
+	// — so the record says "connect to localhost", every client resolves that
+	// to its own 127.0.0.1, and the device is never listed. Measured
+	// 2026-09-11 on an Echo absent from Spotify Connect.
+	//
+	// Not fatal on failure: an unsettable hostname costs discoverability of
+	// the endpoints, while refusing to start costs the microphone, the ring
+	// and the OTA that would fix it.
+	if name, err := hostname.Set(deviceID); err != nil {
+		log.Printf("[cmd] could not set the hostname to %q: %v — the "+
+			"streaming endpoints may not be discoverable", name, err)
+	} else {
+		log.Printf("[cmd] hostname: %s", name)
+	}
 
 	// A WiFi change that never got committed (crash/power cycle mid-switch)
 	// is rolled back before anything tries to use the network — same
@@ -113,13 +150,27 @@ func main() {
 	// 2026-07-13 — likely retrying the Bluetooth transport the BLE proxy
 	// takes over). Same stock-service takeover as `stop mixer` /
 	// `stop acebutton` / `stop ledcontroller` in the hardware bindings.
-	// Idempotent: a no-op on boots where init never starts it (Lounge).
-	exec.Command("stop", "smarthomewifid").Run()
+	// Idempotent: a no-op on boots where init never starts it (Lounge), and
+	// a no-op on emOS, which never had it.
+	androidsvc.StopQuietly("smarthomewifid")
 
 	// Keep a second CPU core online. procfs, so this has to be re-applied on
 	// every start — see applyCoreFloor for why the mic pipeline's 160ms
 	// deadline makes it worth doing.
 	applyCoreFloor()
+
+	// Bring the loopback up, because on emOS nothing else does (#226). Here
+	// rather than beside the endpoints that need it: `lo` is a property of
+	// the machine, not of a feature, and a device whose loopback is down is
+	// one where anything reaching for 127.0.0.1 fails with an error naming an
+	// address rather than an interface. Silent when it was already right,
+	// which is every FireOS device and every start after the first.
+	if st, err := loopback.Ensure(); err != nil {
+		log.Printf("[net] could not bring up %s: %v — anything using 127.0.0.1 will fail",
+			loopback.Name, err)
+	} else if st.Configured {
+		log.Printf("[net] %s was down; brought it up with %s", loopback.Name, loopback.Addr)
+	}
 
 	// Which board this is, and where each part the bindings open was found
 	// (#541). A part found by its old number instead of by name says so here.
@@ -165,14 +216,27 @@ func main() {
 	// The Server doesn't exist yet when the speaker starts its pump loop,
 	// so the tap goes through an atomic pointer armed just below.
 	var srvPtr atomic.Pointer[server.Server]
-	pcmSpeaker, err := speaker.NewPcmSpeaker(canceller.WriteFar, func(rms float64) {
+	//
+	// This does NOT wait for the speaker. Android's media stack takes the
+	// playback device for itself when a plug is in the jack, and everything
+	// below — the control client, mDNS, the buttons, the LED ring — used to
+	// sit behind that open: a device that lost the race went completely dark
+	// and needed a power cycle, which is exactly what an OTA restart with a
+	// cable connected produced, twice, on 2026-09-10. The open now retries on
+	// its own goroutine and the speaker refuses pumps until it succeeds, so
+	// losing that race costs the audio rather than the device.
+	pcmSpeaker := speaker.NewPcmSpeaker(canceller.WriteFar, func(rms float64) {
 		if srv := srvPtr.Load(); srv != nil {
 			srv.SetAudioLevel(rms)
 		}
 	})
-	if err != nil {
-		log.Fatalf("Failed to initialize PCM Speaker: %v", err)
-	}
+
+	// Install the output chain before anything can play. A device announcing
+	// `output_chain` has told the controller to stop shaping, so from that
+	// moment the device is the only thing that can — including for the
+	// window between boot and the first config push, which is why the
+	// defaults in internal/config mirror the controller's.
+	applyOutputChainConfig(pcmSpeaker)
 
 	s := server.NewServer(buttonController, micIn, pcmSpeaker)
 	srvPtr.Store(s)
@@ -224,6 +288,20 @@ func main() {
 	dataClient.OnDirectionChanged(func(angle float64) {
 		s.SetDirectionLEDs(angle)
 	})
+	// Relay a SELECTION of our own log to the controller, so a fault here can
+	// be read from somewhere other than here. /tmp is RAM-backed and this box
+	// has no remote access of its own, so until now the only lines that ever
+	// left were the [mem] summaries — and
+	// `[airplay] shairport-sync exited: exit status 1`, repeating every minute
+	// for two hours, was visible to nobody but somebody willing to open a root
+	// shell on their own hardware (2026-09-10: five shell sessions, two wrong
+	// diagnoses). Installed here rather than at the top of main because it
+	// needs the control client to send through; the ~30 lines logged before
+	// this point are startup narration that the register message supersedes.
+	//
+	// Everything still goes to stdout unchanged — this ADDS a copy of a few
+	// lines. The bound is in internal/logrelay and is load-bearing: the
+	// control plane is the liveness channel, and bulk traffic on it is #404.
 	controlClient := client.NewControlClient(
 		deviceID,
 		func(leds []led.Led, listening *bool) {
@@ -276,6 +354,11 @@ func main() {
 		},
 	)
 
+	// See the comment above the constructor. SendLog silently drops when there
+	// is no connection, so an early fault is logged locally and simply not
+	// relayed — which is the honest outcome rather than a queue that replays
+	// startup noise the moment a link appears.
+	log.SetOutput(logrelay.New(os.Stdout, controlClient.SendLog))
 	// Private-listening sessions (docs/listening.md). The gate ignores any id
 	// that is not the open session, so a late message cannot touch a new one.
 	controlClient.OnListen(func(kind string, session uint32) {
@@ -324,6 +407,44 @@ func main() {
 		s.StartAnim(spec)
 	})
 
+	// The music plane's owner, reported to the controller so Home Assistant
+	// can know this Echo is audible. Wired here, before anything can claim:
+	// Sendspin, Spotify and AirPlay all play without a single frame passing
+	// through the controller, so this is the ONLY thing that can tell it.
+	//
+	// Two halves, and both are needed. OnChange carries every handover as it
+	// happens; SetAudioSourceFunc puts the current owner on each REGISTER
+	// message, so a control-plane reconnect mid-track does not leave the
+	// controller believing a playing device went quiet.
+	dataClient.MusicPlane().OnChange(func(src musicplane.Source) {
+		controlClient.SendAudioSource(src.String())
+		// A new owner starts on a clean channel. Whatever the previous one
+		// left armed — a flush whose end-of-stream never came — was armed for
+		// ITS remainder, and the incoming audio is by definition not that.
+		//
+		// This is the belt to the braces below rather than a duplicate of
+		// them: the flushers were corrected one by one to the right call, and
+		// this makes the whole class of mistake unreachable no matter which
+		// one a future caller picks.
+		//
+		// AllowMusic, not DropMusicQueue — the first version of this used the
+		// latter, and it cost an audible delay on every source change. That
+		// call also marks an end of stream, which re-arms the prime gate; a
+		// handover is not a producer saying it has finished. All this hook
+		// owes the incoming source is that nothing is still swallowing audio.
+		pcmSpeaker.AllowMusic()
+		// The handover is also the only moment that knows how deep the music
+		// plane should fill. A device-local producer writes to a pipe with no
+		// WiFi hop in front of it, so the ~1s cushion that protects a
+		// controller stream from a link stall is pure added latency there —
+		// and a permanent one, because both local producers pace themselves
+		// at realtime and the buffer never drains below what the prime gate
+		// demanded. See speaker.MusicPrimeFor.
+		pcmSpeaker.SetMusicPrime(speaker.MusicPrimeFor(src.Local()))
+	})
+	controlClient.SetAudioSourceFunc(func() string {
+		return dataClient.MusicPlane().Owner().String()
+	})
 	dataClient.SetPlaybackAudible(func(hold time.Duration) bool {
 		return pcmSpeaker.VoiceAudible(hold) || pcmSpeaker.MusicAudible(hold)
 	})
@@ -371,6 +492,220 @@ func main() {
 		}
 	})
 	applyBleConfig(bleScanner, bleBridge)
+
+	// Sendspin is wired by applySendspinConfig in cmd/sendspin.go: the player
+	// hangs off the speaker's pull scheduler rather than off a client of its
+	// own, so there is nothing to construct here. The music plane's arbiter
+	// is still the data client's — two arbiters each believe their own source
+	// owns the plane, and the mixer then hands the speaker the sum of two
+	// songs.
+
+	// Spotify Connect — librespot as a subprocess, the Echo appearing in the
+	// Spotify app as a speaker. A third producer of the same music plane, on
+	// the same arbiter for the same reason as Sendspin, and its leave
+	// callback KILLS the session: Spotify Connect offers no way to say
+	// goodbye from outside the client, and a speaker that is listed,
+	// selected and silent is worse than one that is not listed.
+	// The serial is the FALLBACK name, not the name: the controller pushes
+	// the device's label, and "G090LF1180570SPJ" is not a speaker anybody
+	// picks out of a list in the Spotify app.
+	spotifyClient := spotify.New(spotify.Options{
+		Name: deviceID,
+		// Drop the buffered music when Spotify stops producing it.
+		//
+		// The music plane holds 5.46 seconds and librespot keeps it FULL,
+		// because the pipe backpressures it rather than the other way round.
+		// So a pause used to leave the Echo playing for another six or seven
+		// seconds — measured by its owner 2026-09-12, and the arithmetic
+		// agrees. Starting was never slow (the local prime is four periods,
+		// 171ms), and that asymmetry is what identified the buffer rather
+		// than the network.
+		//
+		// Gated on Spotify actually OWNING the plane. Without that check a
+		// pause on an idle Spotify would discard whatever AirPlay, Sendspin
+		// or Home Assistant had queued — a fix for one source that breaks
+		// the other three, which is the kind of thing the arbiter exists to
+		// prevent and which nothing downstream would report.
+		OnEvent: func(e spotify.Event) {
+			// The slider, when its owner asked for it to own the room.
+			//
+			// Painted on the ring like a button press rather than applied
+			// silently: a remote set is nobody standing at the device, but a
+			// slider is a person watching for the speaker to answer. Same
+			// call as AirPlay's.
+			//
+			// Not gated on plane ownership, unlike the flush below. Volume is
+			// a property of the DEVICE, and somebody reaching for the slider
+			// means this Echo whether or not Spotify happens to be the source
+			// playing through it at that instant.
+			if e.Kind == "volume_changed" && e.HasVol {
+				s.SetVolumeFromSpotify(server.LevelForSpotifyVolume(e.Volume))
+				return
+			}
+			if !e.EndsPlayback() {
+				return
+			}
+			if dataClient.MusicPlane().Owner() != musicplane.Spotify {
+				return
+			}
+			pcmSpeaker.DropMusicQueue()
+		},
+	}, pcmSpeaker, dataClient.MusicPlane().For(musicplane.Spotify))
+	dataClient.MusicPlane().Register(musicplane.Spotify, func(why musicplane.Reason) {
+		spotifyClient.Leave(string(why))
+	})
+
+	// Listen on the mDNS group BEFORE either endpoint is started, because
+	// what it is here to catch is the announcement each of them makes on its
+	// way up — RFC 6762 section 8.3, and the only thing either responder ever
+	// sends unprompted. The copies arrive through the kernel's multicast
+	// loopback, so they do not depend on the radio; that is the whole reason
+	// this works on a device that cannot hear anything. See
+	// internal/mdnsannounce, and internal/mcast/allmulti.go for the fault.
+	//
+	// A failure to open is logged and nothing else: the device then behaves
+	// exactly as it did before this existed, which is findable whenever it
+	// can hear a query.
+	mdnsCache := mdnsannounce.NewCache(0)
+	mdnsListener, err := mdnsannounce.Listen(mcast.Iface, mdnsCache)
+	if err != nil {
+		log.Printf("[cmd] cannot repeat this device's own mDNS "+
+			"announcements: %v — it stays findable only while it can hear a "+
+			"query, which on this board is not all the time", err)
+	}
+
+	applySpotifyConfig(spotifyClient)
+
+	// AirPlay — shairport-sync as a subprocess. A fourth producer of the
+	// same music plane, on the same arbiter, with the same kill-on-preempt
+	// rule as Spotify: AirPlay offers no goodbye from outside the receiver
+	// either, and a receiver that is listed, selected and silent is worse
+	// than one that is not listed.
+	//
+	// BackendDelaySec is what OUR pipeline adds behind shairport-sync, which
+	// releases each frame to its backend on the understanding that the backend
+	// holds it for exactly this long. Derived from the music plane's own local
+	// prime depth, so the two cannot drift.
+	//
+	// LatencyTrimSec is the separate question of how much of the sender's own
+	// ~2s this device gives back, and it is the only one of the two that
+	// shortens the wait after pressing play. renderConfig has the whole of
+	// why they are two numbers and why this one has a floor.
+	//
+	// EM_AIRPLAY_LATENCY_OFFSET and EM_AIRPLAY_LATENCY_TRIM override them, in
+	// seconds. Env vars rather than config keys, for EM_AEC_HW_REF's reason:
+	// both are properties of this device's audio path rather than user
+	// preferences, and they exist so the numbers can be corrected against a
+	// real speaker without a rebuild. Neither has been measured on hardware.
+	airplayClient := airplay.New(airplay.Options{
+		Name:            deviceID,
+		BackendDelaySec: envFloat("EM_AIRPLAY_LATENCY_OFFSET", speaker.LocalPrimeSeconds()),
+		LatencyTrimSec:  envFloat("EM_AIRPLAY_LATENCY_TRIM", airplay.DefaultLatencyTrimSec),
+		OnVolume:        airplayVolume(s),
+		// A pause has to empty the music plane, and nothing else can carry
+		// the news (#387). shairport-sync answers a pause by ceasing to
+		// write to its pipe and sends no end-of-stream, because a pipe has
+		// none — so the periods already queued play out and the Echo keeps
+		// singing for seconds after the button. This is the same shape
+		// `dropQueue` exists for, reached from a fourth producer.
+		//
+		// **Unconditional, unlike the volume handler.** Pausing is not a
+		// preference, and setting it here is also what asks shairport for
+		// metadata at all on a device whose owner never turned the volume
+		// slider on.
+		OnPlayState: func(st airplay.PlayState) {
+			if st == airplay.PlayStatePlaying {
+				return
+			}
+			// DropMusicQueue rather than FlushMusic: flush ARMS the discard
+			// for the remainder of a stream that is ending, which is right
+			// for a producer that sends an end-of-stream and permanent for
+			// one that does not. `dropQueue` clears the flag instead, so the
+			// next track plays.
+			log.Printf("[airplay] sender %s — dropping the queued music", st)
+			pcmSpeaker.DropMusicQueue()
+		},
+		// Off unless somebody asked, and an env var rather than a config key
+		// for EM_AIRPLAY_LATENCY_OFFSET's reason: it is a diagnostic for one
+		// device rather than a user preference, and it exists so a session
+		// the receiver ends by itself can be read without a rebuild.
+		LogVerbosity: envInt("EM_AIRPLAY_LOG_VERBOSITY", 0),
+	}, pcmSpeaker, dataClient.MusicPlane().For(musicplane.AirPlay))
+	dataClient.MusicPlane().Register(musicplane.AirPlay, func(why musicplane.Reason) {
+		airplayClient.Leave(string(why))
+	})
+	// What the AirPlay panel describes. Set here because this is where the
+	// receiver's client exists; without it the report falls back to the
+	// SETTING, which is the state #326 reported as "classic AirPlay" on a
+	// device running the AirPlay 2 binary.
+	client.AirPlayRunningBinary = airplayClient.RunningBinary
+
+	// nqptp's exit unlinks the clock record, and a mapping already held
+	// survives the unlink — so a receiver that is not restarted with it reads
+	// an orphaned inode while the new nqptp writes to a different file, and
+	// neither end reports it (#312). Set here rather than beside the var,
+	// because this is where the receiver exists.
+	nqptp.OnRestart = func() {
+		if airplayClient.Running() {
+			airplayClient.Restart()
+		}
+	}
+	applyAirplayConfig(airplayClient, s)
+	applyFirewall()
+	// The busy predicate went with the deafness repair (#384). It gated a
+	// restart of both endpoints on nothing playing; with nothing left here
+	// that stops audio, passing it would be a parameter nobody reads, which
+	// is how a caller comes to believe this still waits for the music.
+	startNetworkRepair(spotifyClient, airplayClient, mdnsListener, mdnsCache)
+
+	// Re-execute one endpoint after its binary has been replaced. The
+	// controller decides whether to ask — it is the side that knows whether
+	// anybody is listening — so this only names which one and answers
+	// whether there was anything running to restart.
+	controlClient.OnEndpointRestart(func(kind string) bool {
+		switch kind {
+		case "spotify":
+			return spotifyClient.Restart()
+		case "airplay", "airplay2":
+			// ONE process, two files it can be. The controller asks by KIND
+			// because that is what it just installed, and installing the
+			// AirPlay 2 receiver has to re-exec the same supervisor the
+			// classic one runs under — a rename replaces a directory entry,
+			// not the inode a process is executing, so without this the
+			// device would report a successful install and go on running
+			// the file it started with until something else restarted it.
+			return airplayClient.Restart()
+		case "nqptp":
+			// A third kind, because nqptp is a second PROCESS at a second
+			// path. It matters more here than for the receiver: replacing
+			// the clock daemon under a running one changes nothing anybody
+			// can hear — AirPlay 2 simply goes on playing out of sync.
+			return nqptp.Restart()
+		case "gaishim":
+			// The one kind that restarts EVERYTHING, because it is not an
+			// endpoint: it is the resolver both of them stand on, and
+			// LD_PRELOAD is read at exec and never again. A running
+			// librespot cannot pick the library up, so without this the
+			// install reports success and the endpoints go on failing every
+			// name lookup until something else restarts them.
+			//
+			// All three are asked and the results are OR-ed rather than
+			// AND-ed: a device with AirPlay off has nothing to restart
+			// there, and reporting the install as failed because a
+			// supervisor nobody enabled did not restart would be a false
+			// negative about the one that did.
+			restarted := spotifyClient.Restart()
+			if airplayClient.Restart() {
+				restarted = true
+			}
+			if nqptp.Restart() {
+				restarted = true
+			}
+			return restarted
+		}
+		log.Printf("[cmd] endpoint_restart for unknown kind %q — ignoring", kind)
+		return false
+	})
 
 	// The BLE scan costs this device's WiFi dearly (see Scanner.Yield), so it
 	// stops whenever the link carries something that cannot wait: the user's
@@ -613,13 +948,14 @@ func main() {
 			controlClient.SendVolumeState(s.VolumeLevel())
 		}
 		s.StopAnim() // fresh controller session owns the ring from here
-		if muted {
-			// Orange pulse overwrote the red ring — restore it.
-			s.RestoreMuteRing()
-		} else {
-			s.SetLEDs(allLEDs(0, 0, 0), nil)
-			s.LEDModeDirection()
-		}
+		// No mute branch any more: the ring is not a mute indicator, so
+		// there is nothing to restore for a muted device — the button LED
+		// carried the state throughout and was never overpainted. Clear the
+		// ring and hand it back either way; the controller's own frame,
+		// including the resting colour Home Assistant owns, lands within an
+		// RTT.
+		s.SetLEDs(allLEDs(0, 0, 0), nil)
+		s.LEDModeDirection()
 		// Send an immediate stats snapshot so the dashboard populates on
 		// (re)connect rather than waiting up to 30s for the first tick.
 		go func() {
@@ -627,6 +963,7 @@ func main() {
 			st.Ble = bleScanner.Stats()
 			st.OwwShadow = shadowStats(dataClient)
 			st.AecRef = canceller.RefSource()
+			st.Endpoints = endpointHealth(spotifyClient, airplayClient, nqptp)
 			st.Sendspin = sendspinStatus()
 			controlClient.SendStats(st)
 		}()
@@ -661,7 +998,11 @@ func main() {
 		}
 		applyAecConfig(canceller, dataClient)
 		applyBleConfig(bleScanner, bleBridge)
+		applyOutputChainConfig(pcmSpeaker)
 		applySendspinConfig(pcmSpeaker, controlClient, s, deviceID)
+		applySpotifyConfig(spotifyClient)
+		applyAirplayConfig(airplayClient, s)
+		applyFirewall()
 		applyShadowConfig(dataClient, controlClient, pcmSpeaker, s)
 		syncListenState(dataClient, controlClient, false)
 	})
@@ -693,6 +1034,10 @@ func main() {
 	// instead and must never send this.
 	controlClient.OnMusicFlush(func() {
 		pcmSpeaker.FlushMusic()
+		// The user stopped or paused, so the plane is free — and stays free.
+		// Nothing rejoins; whoever had a local session before HA took the
+		// plane starts it again themselves.
+		dataClient.MusicPlane().Release(musicplane.Controller)
 	})
 
 	// Duck — music is attenuated under a voice turn and restored at the end.
@@ -827,6 +1172,15 @@ func main() {
 		s.SetVolume(level)
 	})
 
+	// Muting from Home Assistant. MuteFromController is one-way — there is
+	// no unmute counterpart, and the control message has no boolean that
+	// could carry one. Mute goes out through the existing change callback,
+	// so the dashboard and HA both see it exactly as they see a button
+	// press; nothing here has to report it separately.
+	controlClient.OnMuteSet(func() {
+		s.MuteFromController()
+	})
+
 	// Heap-profile dump on SIGUSR1 — the ~1MB/h leak hunt (2026-07-17).
 	// The device accepts no inbound connections, so instead of an HTTP pprof
 	// endpoint the profile is written to /tmp and pulled over the shell
@@ -884,6 +1238,7 @@ func main() {
 			st.Ble = bleScanner.Stats()
 			st.OwwShadow = shadowStats(dataClient)
 			st.AecRef = canceller.RefSource()
+			st.Endpoints = endpointHealth(spotifyClient, airplayClient, nqptp)
 			var snaps []client.TCPSnap
 			if sn, ok := controlClient.TCPSnapshot(); ok {
 				snaps = append(snaps, sn)
@@ -927,6 +1282,18 @@ func main() {
 	sig := <-sigCh
 	log.Printf("Received %v — shutting down (muting output, amp off)", sig)
 	bleScanner.SetEnabled(false) // scan off + /dev/stpbt closed so the chip idles
+	// The endpoints are CHILDREN, and exiting does not take them with us: they
+	// are reparented to init and keep holding the ports their protocols are
+	// defined on, so the next run cannot bind and loops for ever. Stopping
+	// them here is the tidy path and is deliberately NOT the fix — it cannot
+	// run on `kill -9`, on a panic, or on the supervisor's own restart, so
+	// each Start takes the ports over as well (internal/orphan). Both, because
+	// either alone leaves the failure reachable.
+	spotifyClient.Stop()
+	airplayClient.Stop()
+	// Sendspin runs in-process, so there is no child to orphan — but the
+	// server has to be told, or it holds this device in the group until its
+	// own timeout.
 	// "restart", not "shutdown": this is an OTA or a supervisor restart far
 	// more often than a power-off, and restart asks the server to redial.
 	if c := sendspinPlayer(); c != nil {
@@ -965,6 +1332,40 @@ func shadowStats(dc *client.DataClient) interface{} {
 		"maxInferMs": st.MaxInferMs,
 		"maxGapMs":   st.MaxGapMs,
 	}
+}
+
+// endpointHealth is what the streaming endpoints say about themselves, for
+// the stats tick. Built here because this is where the two clients live —
+// collectStats reads sysfs and knows nothing about them.
+//
+// It reports what is ENABLED and nothing else. A disabled endpoint has no
+// health to describe, and an entry saying so would render in the dashboard as
+// a thing that is down rather than a thing nobody asked for. Both disabled
+// returns nil, which the omitempty on the field turns into an absent key —
+// the same absence as firmware too old to report it, and correctly so: in
+// neither case is there anything to say.
+func endpointHealth(sp *spotify.Client, ap *airplay.Client, np *airplay.Nqptp) map[string]interface{} {
+	out := map[string]interface{}{}
+	if h := sp.Health(); h.Enabled {
+		out["spotify"] = h
+	}
+	if h := ap.Health(); h.Enabled {
+		out["airplay"] = h
+	}
+	// The clock daemon reports beside the receiver rather than inside it,
+	// because they fail independently: shairport-sync serving classic AirPlay
+	// perfectly while nqptp cannot bind UDP 319 is a real state, and it is
+	// the one where AirPlay 2 is installed and will not synchronise. Enabled
+	// here means the firmware decided this device speaks AirPlay 2 and the
+	// daemon is on it — the same "somebody asked for this" the other two
+	// carry, except that the asking was done by the binary.
+	if h := np.Health(); h.Enabled {
+		out["nqptp"] = h
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // emmcForStats is the eMMC wear for the stats tick, read at most every six
@@ -1298,6 +1699,26 @@ func applyHardwareConfig(msg config.ConfigMessage) {
 // SetParams no-ops when nothing changed, so calling it on every config push
 // is free; when delay/tail change it rebuilds the echo state (adaptive
 // filter state is meaningless across a timing change anyway).
+// applyOutputChainConfig pushes the current output-chain settings into the
+// speaker. Reads the SNAPSHOT rather than the message, so a partial push
+// leaves the other six keys where they are instead of resetting them —
+// ConfigMessage is partial by design and per-section scoping makes that the
+// normal case, not the exception.
+//
+// Called on every config apply, including the connect-time one, and the chain
+// itself ignores a set that has not changed — which is most of them, since the
+// controller re-sends the whole config on every reconnect.
+func applyOutputChainConfig(pcmSpeaker *speaker.PcmSpeaker) {
+	if pcmSpeaker == nil {
+		return
+	}
+	// Straight through since the 2026-09-28 sync: config holds the chain's
+	// settings as outchain.Params itself (upstream's shape), so there is no
+	// second spelling of the eight fields here to fall out of step with the
+	// first.
+	pcmSpeaker.SetOutputChain(config.Get().OutputChain())
+}
+
 func applyAecConfig(canceller *aec.Canceller, dataClient *client.DataClient) {
 	snap := config.Get().Snapshot()
 	enabled := snap.AecEnabled != nil && *snap.AecEnabled
@@ -1695,6 +2116,256 @@ func syncListenState(dc *client.DataClient, cc *client.ControlClient, force bool
 	}
 }
 
+// applyFirewall opens exactly the ports the enabled endpoints need, and
+// closes the ones they do not.
+//
+// **FireOS runs `-P INPUT DROP` with an allowlist of Amazon's own ports**, so
+// an endpoint that is running, correctly advertised and heard by the whole
+// network still cannot be connected to — which is the entire content of #77.
+// Read off a device 2026-09-12, with mDNS (5353) and ESTABLISHED allowed and
+// nothing else of ours; that is why every on-device measurement looked
+// healthy while Spotify Connect and AirPlay did not work at all.
+//
+// Called from the same two places as the endpoint start/stop, so the rules
+// follow the services rather than being set once and forgotten: turning an
+// endpoint off closes its port in the same breath.
+//
+// Deliberately AFTER the endpoints are applied. If the order were reversed a
+// port would be open for a second with nothing behind it — harmless, but the
+// opposite order is harmless too and reads correctly.
+func applyFirewall() {
+	netfilter.Sync(netfilter.Exec, firewallWant())
+}
+
+// firewallWant is the rule set the current config calls for. Split out of
+// applyFirewall so the reconciler below asks the SAME question rather than
+// keeping a second copy of it — a reconciler that re-applies a stale list
+// would fight every config change, and the two lists drifting is the kind of
+// disagreement nothing reports.
+func firewallWant() []netfilter.Rule {
+	snap := config.Get().Snapshot()
+	var want []netfilter.Rule
+	if snap.SpotifyEnabled != nil && *snap.SpotifyEnabled {
+		want = append(want, netfilter.SpotifyRules()...)
+	}
+	if snap.AirplayEnabled != nil && *snap.AirplayEnabled {
+		want = append(want, netfilter.AirPlayRules()...)
+		// The clock daemon's PTP ports, and only when it is actually
+		// supervised. Gated on the SUPERVISOR rather than on the config,
+		// because whether this device speaks AirPlay 2 is a property of the
+		// installed binary — opening 319 and 320 for a daemon that is not
+		// there is a hole with nothing behind it.
+		if nqptp.Running() {
+			want = append(want, netfilter.NqptpRules()...)
+			// The session's own sockets, on the same gate: only an AirPlay 2
+			// receiver binds them, and nqptp running is what says this is one.
+			want = append(want, netfilter.AirPlay2SessionRules()...)
+		}
+	}
+	// Inbound mDNS, once anything is advertised. Both endpoints need it and
+	// neither can be asked without it, so it is added once rather than by
+	// each — see netfilter.MDNSRule for why it is written at all.
+	if len(want) > 0 {
+		want = append(want, netfilter.MDNSRule())
+		// AFTER the general rule, and the order is load-bearing: Sync inserts
+		// with `-I INPUT`, so the last entry ends up first in the chain and
+		// first match wins. Behind the general rule this counter reads zero
+		// for ever, which the deafness probe would read as a permanently deaf
+		// device (#328). Pinned by TestTheMulticastCounterIsAskedForAfter
+		// TheGeneralRule.
+		want = append(want, netfilter.MDNSMulticastRule())
+	}
+	// Unconditional, both of them.
+	//
+	// IGMP because a multicast membership is KEPT by answering the router's
+	// queries, and the device needs one whether or not an endpoint is enabled
+	// — it finds its controller over mDNS. It was added to netfilter.All() in
+	// #319 and never added HERE, which is not "missing" but self-deleting:
+	// All() is what Sync removes from, so the rule was actively taken back off
+	// any device where something else had set it (#323).
+	//
+	// Ping because a device nobody can ping is a device that reads as "off the
+	// network" when it is not, and an afternoon went into that mistake.
+	want = append(want, netfilter.IGMPRule())
+	want = append(want, netfilter.PingRule())
+	return want
+}
+
+// applySpotifyConfig starts or stops the Spotify Connect endpoint from the
+// current effective config.
+//
+// A failure to start is LOGGED WITH ITS REASON rather than swallowed, because
+// the reason is almost always "librespot is not on this device" and that is a
+// thing somebody can fix. The controller learns the same fact from
+// spotify_status on the register message, which is what lets the dashboard
+// disable the toggle rather than offering a switch that saves and plays
+// nothing.
+func applySpotifyConfig(c *spotify.Client) {
+	snap := config.Get().Snapshot()
+	// Before start/stop, so a rename that arrives with the enable is
+	// applied to the session that enable creates rather than to the next
+	// one.
+	c.SetName(snap.SpotifyName)
+	// Before start/stop for SetName's reason, and it restarts a RUNNING
+	// endpoint when it changes — `--mixer` is a command-line flag, so a live
+	// librespot cannot be told.
+	c.SetVolumeControl(snap.SpotifyVolumeControl != nil && *snap.SpotifyVolumeControl)
+	if snap.SpotifyEnabled != nil && *snap.SpotifyEnabled {
+		if err := c.Start(); err != nil {
+			log.Printf("[cmd] Spotify Connect is on but cannot run: %v", err)
+		}
+		return
+	}
+	c.Stop()
+}
+
+// applyAirplayConfig starts or stops the AirPlay receiver from the current
+// effective config. Same shape as applySpotifyConfig, and a failure to start
+// is logged with its reason for the same purpose: it is almost always "the
+// binary is not on this device", and that is a thing somebody can fix.
+// envFloat reads a float from the environment, falling back to def.
+//
+// A local copy rather than exporting internal/config's: that one belongs to
+// the CONFIG snapshot, whose values arrive from the controller and are
+// overridable per device, and EM_AIRPLAY_LATENCY_OFFSET is deliberately
+// neither — it is a correction for one device's audio path, read once at
+// startup. An unparseable value takes the default and says so, because a
+// silently ignored setting is the failure this tree names most often.
+func envFloat(key string, def float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		log.Printf("[cmd] %s=%q is not a number — using %.4f", key, raw, def)
+		return def
+	}
+	return v
+}
+
+// envInt reads an int from the environment, falling back to def.
+//
+// Same shape as envFloat above and for the same reason: an unparseable value
+// takes the default and SAYS SO, because a silently ignored setting is the
+// failure this tree names most often.
+func envInt(key string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		log.Printf("[cmd] %s=%q is not a whole number — using %d", key, raw, def)
+		return def
+	}
+	return v
+}
+
+// airplayVolume is what an AirPlay slider does to this device, or nil when
+// the setting is off.
+//
+// Nil rather than a callback that checks the setting itself: the callback IS
+// the gate — see airplay.Options.OnVolume — so a non-nil one that decided to
+// do nothing would still ask shairport-sync for metadata, create the pipe and
+// run the reader, for a feature nobody switched on.
+//
+// Re-evaluated on every config push (applyAirplayConfig), NOT once at wiring.
+// The setting arrives from the controller long after this client is built, so
+// a handler resolved at startup would mean turning it on did nothing until
+// the firmware restarted.
+func airplayVolume(s *server.Server) func(float64) {
+	snap := config.Get().Snapshot()
+	if snap.AirplayVolumeControl == nil || !*snap.AirplayVolumeControl {
+		return nil
+	}
+	return func(db float64) {
+		level := server.LevelForAirPlayDB(db)
+		log.Printf("[airplay] volume %.1f dB -> level %d", db, level)
+		s.SetVolumeFromAirPlay(level)
+	}
+}
+
+func applyAirplayConfig(c *airplay.Client, s *server.Server) {
+	snap := config.Get().Snapshot()
+	c.SetName(snap.AirplayName)
+	// Before Start below, so a device coming up with the setting already on
+	// writes the metadata block into the config it launches with.
+	c.SetVolumeHandler(airplayVolume(s))
+
+	// Which RECEIVER, before deciding whether to run one. A change has to
+	// restart the process, because the choice is made when it is exec'd —
+	// without this the setting would save, report success and go on running
+	// the other binary until something else happened to restart it, which is
+	// the failure this codebase names most often.
+	//
+	// Only on a CHANGE. The config push repeats every setting on every
+	// reconnect, and this fleet reconnects often; restarting each time would
+	// drop whatever is playing once per reconnect.
+	prefer := snap.Airplay2Enabled != nil && *snap.Airplay2Enabled
+	if c.SetPreferAirPlay2(prefer) {
+		if c.Restart() {
+			log.Printf("[cmd] AirPlay receiver switched to %s", airplay.SelectedName(prefer))
+		}
+	}
+
+	if snap.AirplayEnabled != nil && *snap.AirplayEnabled {
+		// The clock daemon FIRST. shairport-sync reads the PTP record nqptp
+		// publishes; starting it second means the receiver's first look finds
+		// nothing, and its own retry is what would have to cover the gap.
+		// There is no reason to lean on that when the ordering is free.
+		startNqptpIfNeeded()
+		if err := c.Start(); err != nil {
+			log.Printf("[cmd] AirPlay is on but cannot run: %v", err)
+		}
+		return
+	}
+	c.Stop()
+	nqptp.Stop()
+}
+
+// nqptp is the AirPlay 2 clock daemon. One per process, because it wants UDP
+// 319 and 320 to itself and a second instance could only fail to bind them.
+var nqptp = &airplay.Nqptp{}
+
+// startNqptpIfNeeded asks the SELECTED BINARY whether this device speaks
+// AirPlay 2, and runs the clock daemon only if it does.
+//
+// **There is still no config key saying "this device speaks AirPlay 2", and
+// `airplay2Enabled` is not one.** That key selects which of two files to run;
+// what the chosen file IS, this asks the file. So the setting and the binary
+// cannot contradict each other — a device set to AirPlay 2 that has not been
+// given the binary yet runs the classic one and gets no clock daemon, which
+// is correct and is what the report says.
+//
+// Every failure here is logged and survived. An AirPlay 2 binary with no
+// nqptp still serves CLASSIC AirPlay, so refusing to continue would trade a
+// degraded feature for no feature at all.
+func startNqptpIfNeeded() {
+	snap := config.Get().Snapshot()
+	prefer := snap.Airplay2Enabled != nil && *snap.Airplay2Enabled
+	choice := airplay.ResolveBinary(airplay.BinaryPath, airplay.AP2BinaryPath, prefer)
+	f, err := airplay.DetectFlavour(choice.Path, nil)
+	if err != nil {
+		log.Printf("[cmd] cannot tell which AirPlay flavour is installed: %v", err)
+		return
+	}
+	installed, why := airplay.NqptpAvailable(airplay.NqptpPath)
+	plan := airplay.PlanNqptp(f, installed)
+	if !plan.Run {
+		if f.AirPlay2 {
+			log.Printf("[cmd] AirPlay 2 is installed but nqptp is %s (%s) — "+
+				"classic AirPlay will work, AirPlay 2 will not synchronise",
+				why, airplay.NqptpPath)
+		}
+		nqptp.Stop()
+		return
+	}
+	if err := nqptp.Start(); err != nil {
+		log.Printf("[cmd] AirPlay 2 is installed but its clock daemon cannot run: %v", err)
+	}
+}
+
 func applyBleConfig(scanner *bluetooth.Scanner, bridge *bluetooth.Bridge) {
 	snap := config.Get().Snapshot()
 	proxy := snap.BleProxyEnabled != nil && *snap.BleProxyEnabled
@@ -2052,4 +2723,179 @@ func coresTotal() int {
 		}
 	}
 	return n
+}
+
+// startNetworkRepair keeps the two pieces of network state Android takes back
+// from us, and both were found the same afternoon (2026-09-12) on one device
+// that was announcing services nobody could reach.
+//
+// **The firewall rules do not survive.** The firmware wrote them at startup
+// and said so in its log; thirty-nine minutes later the INPUT chain held
+// nineteen rules, all Amazon's, none ours, with `policy DROP` counting 137
+// packets. netd rebuilds the filter table on network events and keeps only
+// what it wrote. `applyFirewall` runs at startup and on config push, which can
+// be hours apart — and in between the device advertises what it cannot serve.
+//
+// **The mDNS multicast membership does not survive either**, and that one is
+// worse because nothing about it looks wrong: librespot and shairport-sync
+// keep their sockets bound to 5353 while `/proc/net/igmp` has lost
+// 224.0.0.251, so no query ever arrives and both go invisible together. That
+// is why a reboot always "fixed" it and why the two endpoints always vanished
+// as a pair.
+//
+// One goroutine and one ticker for both. They are the same kind of fault —
+// Android writing state back underneath us, the shape `reconcileJackRouting`
+// already exists for — and a second ticker would be a second wake-up on a
+// device where the mic pipeline has a 160ms deadline.
+//
+// Neither repair is gated on the base OS. The firewall question is about the
+// TABLE rather than about which userspace booted, and the membership question
+// is about the KERNEL; emOS answers both the same way, and a device that one
+// day loses a membership under emOS is repaired without anybody remembering
+// this comment.
+func startNetworkRepair(sp *spotify.Client, ap *airplay.Client,
+	mdns *mdnsannounce.Listener, mdnsCache *mdnsannounce.Cache) {
+	// The re-join, shared by both repairs below. One closure rather than two,
+	// because they repair the same thing from two different instruments and
+	// two copies would eventually differ in which endpoints they restart.
+	rejoin := func() {
+		// Restart only what is running. Restart() on a stopped endpoint
+		// would start one nobody asked for.
+		if sp.Running() {
+			sp.Restart()
+		}
+		if ap.Running() {
+			ap.Restart()
+		}
+	}
+	watcher := &mcast.Watcher{
+		Read: func() (string, error) {
+			b, err := os.ReadFile(mcast.ProcPath)
+			return string(b), err
+		},
+		// Only while something that should be a member is running: the group
+		// is correctly absent when both endpoints are off, and restarting what
+		// the user switched off would be worse than the bug.
+		Active: func() bool { return sp.Running() || ap.Running() },
+		Rejoin: rejoin,
+	}
+	go func() {
+		t := time.NewTicker(mcast.DefaultInterval)
+		defer t.Stop()
+		for now := range t.C {
+			netfilter.Reconcile(netfilter.ListInput, netfilter.Exec, firewallWant())
+			watcher.Tick(now)
+		}
+	}()
+
+	// Prevention, and the first thing here that is not a repair. Both repairs
+	// below restart the endpoints, which costs whatever is playing — and the
+	// reason they work at all is a side effect: the membership refcount
+	// reaching 0 and then 1 makes the kernel call the driver's set_rx_mode,
+	// which re-programs the chip's address filter. ALLMULTI reaches the same
+	// place without stopping anybody's music, and on Studio 2026-10-12 it
+	// restored inbound multicast within two seconds with nothing else
+	// touched. See internal/mcast/allmulti.go for the measurement, and for
+	// what the IGMP reports that used to be here got wrong.
+	keeper := &mcast.MultiKeeper{
+		Read: func() (string, error) {
+			b, err := os.ReadFile(mcast.FlagsPath(mcast.Iface))
+			return string(b), err
+		},
+		Set:    func() error { return mcast.SetAllMulti(mcast.Iface) },
+		Active: func() bool { return sp.Running() || ap.Running() },
+	}
+	go keeper.Run(nil, mcast.DefaultInterval)
+
+	// The second way to become invisible, and the one the watcher above cannot
+	// see: the membership present, both endpoints healthy, and nothing from the
+	// link arriving at all (#142). It gets its OWN goroutine rather than riding
+	// the ticker beside it, because its cadence changes with what it finds and
+	// a shared 30s tick would either flood somebody's network while healthy or
+	// date a recovery to the nearest five minutes while deaf.
+	//
+	// It now repairs as well as measures, and that changed on 2026-09-22 when
+	// the mechanism stopped being a guess. The AP snoops IGMP; the membership
+	// is refreshed by answering the querier's general query; that query is
+	// itself multicast. Once the AP has let the group go, the one message that
+	// would restore it can no longer arrive, so the device stays deaf until
+	// something joins afresh — measured over four minutes with an IGMP accept
+	// rule in place and the IGMP counter at zero throughout, then +579 mDNS
+	// packets in the twenty seconds after a re-join. See internal/mcast.
+	//
+	// Reading a counter rather than sending a query is not a refinement: the
+	// query version could not work on this platform at all, because FireOS
+	// drops the unicast replies it asked for. See internal/mcast.
+	prober := &mcast.Prober{
+		// The group socket's own count of packets from OTHER hosts, which is
+		// the only instrument here that has ever been asked the right
+		// question. Three versions preceded it and each measured something
+		// closer to home than the network: a query whose answers the firewall
+		// dropped, then the port's total including unicast, then — until
+		// #384 — the firewall's mDNS rule, which matches on the destination
+		// and therefore counted this device's own announcements coming back
+		// through the kernel's multicast loopback. The repair below restarted
+		// the endpoints, the endpoints announced, and the probe read that as
+		// the network returning, once a minute, for ever.
+		//
+		// No socket is NOT a reading of zero (mcast.ErrNoSocket), so a device
+		// whose listener never opened is left alone rather than reported deaf.
+		Sample: mcast.SocketSample(mdns.ForeignCount),
+		Active: func() bool { return sp.Running() || ap.Running() },
+		// No Repair, and that is a decision rather than an omission.
+		//
+		// Restarting the endpoints was credited with re-joining the group and
+		// re-programming the chip's address filter as a side effect. The
+		// mechanism was disproved on 2026-10-12 (device/CLAUDE.md, "The
+		// interface stops accepting the group"), and on 2026-10-13 the
+		// evidence FOR it turned out to be the probe reading its own echo:
+		// 21 repairs and 45 shairport-sync restarts in one day on Studio,
+		// with not one packet from another host arriving in any of them.
+		//
+		// Fixing the instrument is what makes the repair dangerous rather
+		// than merely useless. A device that is genuinely deaf no longer
+		// talks the probe out of its verdict, so the repair would fire on
+		// every cycle — dropping whatever AirPlay session is live and taking
+		// the receiver out of every picker for about four seconds each time,
+		// to perform a re-join that does not work.
+		//
+		// internal/mdnsannounce already removes the symptom this reached for:
+		// a device that cannot hear a query says who it is anyway. The
+		// membership Watcher above keeps ITS repair — that one answers a
+		// different question (/proc/net/igmp has genuinely lost the group)
+		// and has a mechanism that holds.
+	}
+	go prober.Run(nil)
+
+	// And the one thing here that does not try to make the device HEAR.
+	//
+	// Everything above repairs reception, and on this board nothing has held:
+	// the membership is present, the address filter is set, and inbound
+	// multicast still stops for minutes at a time. Transmission is unaffected
+	// throughout — a device whose InDatagrams had been frozen for eight
+	// minutes still reached four other hosts with a multicast ping. So this
+	// stops waiting to be asked and says who it is on a cadence, which mDNS
+	// has always allowed (RFC 6762 section 8.3) and which every browser on
+	// the LAN treats as a cache update.
+	//
+	// It is not a replacement for the repairs above: a device that cannot
+	// hear still cannot be resolved by a one-shot query, and still misses
+	// everything else on the link. It removes the symptom somebody actually
+	// reports, which is the Echo dropping out of the AirPlay and Spotify
+	// pickers while it is sitting there working.
+	if mdns != nil {
+		ann := mdns.Announcer(mdnsCache, func() (string, error) {
+			// What the held packets assert. The names come from the config
+			// the endpoints were started with, the binary because the two
+			// AirPlay receivers publish different TXT records, and the
+			// running flags because an endpoint that has stopped must not go
+			// on being advertised. A change in any of them empties the cache
+			// and it refills from whatever gets announced next.
+			snap := config.Get().Snapshot()
+			return fmt.Sprintf("%s|%s|%s|%t|%t", snap.SpotifyName,
+				snap.AirplayName, ap.RunningBinary(), sp.Running(),
+				ap.Running()), nil
+		}, func() bool { return sp.Running() || ap.Running() })
+		go ann.Run(nil, mdnsannounce.DefaultInterval)
+	}
 }

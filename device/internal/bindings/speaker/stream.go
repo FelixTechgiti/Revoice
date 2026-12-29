@@ -272,6 +272,92 @@ func (s *audioStream) isActive() bool {
 	return s.active
 }
 
+// drainQueue empties the ring without blocking. Upstream inlines this in
+// flush(); dropQueue needs it too, so it is a helper here rather than a
+// second copy of the same loop.
+func (s *audioStream) drainQueue() {
+	for {
+		select {
+		case <-s.ch:
+		default:
+			return
+		}
+	}
+}
+
+// dropQueue and clearDiscard are this fork's, kept through the
+// 2026-12-29 sync: upstream has neither, and without them a local
+// producer that never sends an end-of-stream leaves the plane
+// swallowing audio silently — see device/CLAUDE.md, "A discard armed
+// for a stream that never ends".
+// dropQueue throws away what is queued WITHOUT arming discard, for a producer
+// that has no end-of-stream to clear it with.
+//
+// # Why this exists
+//
+// Measured on hardware 2026-09-13. The music plane has four flushers and
+// three of them are local producers — librespot and shairport-sync write to a
+// pipe and simply stop; nothing sends an EOS, ever. `flush` armed discard for
+// them anyway, and `endStream` is the only thing that clears it, so:
+//
+//	Spotify plays, its track ends -> FlushMusic -> discarding = true
+//	AirPlay claims the plane, writes periods -> pump swallows every one
+//	-> returns (false, nil), which is SUCCESS
+//
+// so the claim never lapses, no error is logged, shairport keeps decoding at
+// full tilt, the AirPlay volume slider still moves the codec — and there is no
+// sound, for as long as librespot's PROCESS lives. That is the shape of it:
+// every signal a person would check says healthy, because the one thing that
+// went wrong reports itself as a normal outcome.
+//
+// # And it clears the flag rather than merely not setting it
+//
+// Deliberate: that repairs a channel already stuck, instead of only sparing
+// the next one. A device in this state cannot be talked out of it from the
+// network — the fault is in the path the audio takes.
+func (s *audioStream) dropQueue() {
+	s.mu.Lock()
+	s.discarding = false
+	s.mu.Unlock()
+	s.eosPending.Store(true)
+	s.drainQueue()
+}
+
+// clearDiscard lifts a discard WITHOUT touching the queue or the stream.
+//
+// This is the whole of what a plane handover needs, and the distinction cost
+// a regression to learn: dropQueue also marks an end of stream, so calling it
+// on every handover made the speaker declare the music complete each time a
+// source changed — which re-arms the prime gate, and the next source waits for
+// the buffer to refill before a sound comes out. Measured as "AirPlay after
+// Spotify took a while", and as five stream completions in one minute.
+//
+// What a handover has to undo is exactly one thing: a discard the PREVIOUS
+// owner armed, which was armed for its remainder and not for the audio now
+// arriving. The queue is not this hook's business — the arbiter has already
+// evicted whoever filled it — and there is no stream ending, because the plane
+// changing hands is not a producer saying it has finished.
+func (s *audioStream) clearDiscard() {
+	s.mu.Lock()
+	s.discarding = false
+	s.mu.Unlock()
+}
+
+// queuedPeriods is how many periods are waiting in the ring, unmixed and
+// unplayed. The ALSA pump loop pops from the same channel, so this is a
+// snapshot and one period may be popped and not yet written — a single
+// period of slop on a figure whose point is the hundreds of milliseconds the
+// hardware pointer cannot see at all.
+//
+// Kept through the 2026-12-29 sync: upstream's stream.go does not have it,
+// and PlaybackFrames needs it. The ring is the half of the pipeline ALSA's
+// own delay cannot see, and under-reporting it biases Sendspin's scheduler
+// in one direction rather than adding noise — see device/CLAUDE.md,
+// "What PlaybackDelay measures".
+func (s *audioStream) queuedPeriods() int {
+	return len(s.ch)
+}
+
 // playedWithin reports whether this plane is audible: audio still arriving,
 // queued to play, or a period played within hold.
 //

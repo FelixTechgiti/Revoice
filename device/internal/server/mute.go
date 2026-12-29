@@ -74,6 +74,39 @@ func (m *muteController) Toggle() {
 	m.reconcilePrivacySoon()
 }
 
+// MuteOnly mutes, and can only mute. Idempotent: muting an already-muted
+// device does nothing at all rather than toggling it back.
+//
+// This is the entry point for a mute arriving over the network (Home
+// Assistant). Toggle() stays the button's, and remains the ONLY way back to
+// a live microphone. See the mute_set case in internal/client/control.go for
+// why unmuting is a physical act: somebody muted this device by pressing the
+// button on it, and the red LED under that button is a promise.
+//
+// Kept through the 2026-12-29 upstream sync, which has no equivalent. The
+// wire message carries no boolean either, so there is nothing on the link
+// that could ask for an unmute — that is the outermost of the three
+// enforcements and the one a later refactor cannot drop by accident.
+func (m *muteController) MuteOnly() {
+	m.mu.Lock()
+	if m.muted {
+		m.mu.Unlock()
+		return
+	}
+	m.muted = true
+	cb := m.onMuteChange
+	persist := m.persist
+	m.mu.Unlock()
+
+	m.applyMute()
+	if persist != nil {
+		persist()
+	}
+	if cb != nil {
+		cb(true)
+	}
+}
+
 // setAdcMute writes the board's microphone mutes (pkg/board MicMutes), every
 // one of them: only chip A was muted before 2026-07-07, which left the wake
 // word's ch6 physically hot, and the mic stream-stop was what made mute

@@ -49,7 +49,8 @@ func TestQueuedPeriodsCountsWhatIsWaiting(t *testing.T) {
 	if got := s.queuedPeriods(); got != 3 {
 		t.Fatalf("queued %d periods after three pumps, want 3", got)
 	}
-	if s.take() == nil {
+	// take() returns (period, ok) since the 2026-12-29 sync.
+	if got, ok := s.take(); !ok || got == nil {
 		t.Fatal("take returned nothing")
 	}
 	if got := s.queuedPeriods(); got != 2 {

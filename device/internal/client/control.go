@@ -21,11 +21,17 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/wilbowes/EchoMuse/internal/airplay"
 	"github.com/wilbowes/EchoMuse/internal/bindings/als"
+	"github.com/wilbowes/EchoMuse/internal/bindings/jack"
+	"github.com/wilbowes/EchoMuse/internal/bootlog"
 	"github.com/wilbowes/EchoMuse/internal/clock"
 	"github.com/wilbowes/EchoMuse/internal/config"
 	"github.com/wilbowes/EchoMuse/internal/discovery"
+	"github.com/wilbowes/EchoMuse/internal/endpoint"
 	"github.com/wilbowes/EchoMuse/internal/platform"
+	"github.com/wilbowes/EchoMuse/internal/spotify"
+	"github.com/wilbowes/EchoMuse/internal/wifi"
 	"github.com/wilbowes/EchoMuse/pkg/board"
 	"github.com/wilbowes/EchoMuse/pkg/buttons"
 	"github.com/wilbowes/EchoMuse/pkg/led"
@@ -147,18 +153,32 @@ type ControlClient struct {
 	identifyCallback      StateCallback
 	sendspinTokenCallback func() map[string]any
 	volumeSetCallback     VolumeSetCallback
-	beamLockCallback      BeamLockCallback
-	speakerFlushCallback  StateCallback
-	musicFlushCallback    StateCallback
-	duckCallback          func(on bool)
-	wifiChangeCallback    WifiChangeCallback
-	wifiCommitCallback    StateCallback
-	wifiScanCallback      StateCallback
-	listenCallback        ListenCallback
+	muteSetCallback       StateCallback
+	// endpointRestartCallback re-executes one streaming endpoint so a
+	// replaced binary takes effect. Reports whether there was anything
+	// running to restart, which is what stops the controller claiming an
+	// action it did not cause.
+	endpointRestartCallback func(kind string) bool
+	beamLockCallback        BeamLockCallback
+	speakerFlushCallback    StateCallback
+	musicFlushCallback      StateCallback
+	duckCallback            func(on bool)
+	wifiChangeCallback      WifiChangeCallback
+	wifiCommitCallback      StateCallback
+	wifiScanCallback        StateCallback
+	listenCallback          ListenCallback
 
 	conn    *websocket.Conn
 	connTLS bool // conn is over wss; guarded by connMu
 	connMu  sync.Mutex
+
+	// registrations counts sessions that actually reached the controller.
+	// The reconnect loop reads it either side of connect() to tell "this
+	// attempt registered and the link later dropped" from "this attempt
+	// never got off the ground", which look identical from the outside — the
+	// ring pulses orange for both — and are the two halves of the fault the
+	// supervisor log exists to separate.
+	registrations atomic.Int64
 
 	// features is what the CONTROLLER announced on the ack. Guarded by its
 	// own mutex rather than connMu: HasFeature is read on the scanner's
@@ -179,6 +199,26 @@ type ControlClient struct {
 	// shellCancel cancels a running shell session when shell_close is received.
 	shellCancel context.CancelFunc
 	shellMu     sync.Mutex
+
+	// audioSource reports which source owns the music plane right now, for
+	// the register message. A hook rather than a package call like
+	// spotify.Report(), because the arbiter is an instance owned by cmd —
+	// there is one music plane per speaker, not one per process, and a
+	// package-level copy of it would be a second answer that can disagree
+	// with the one the audio path actually consults.
+	//
+	// audioNext holds the latest owner waiting to be sent, and audioWake
+	// (depth 1) tells the sender goroutine there is one. See
+	// SendAudioSource: writeJSON can park for wsWriteWait on a stalled
+	// socket, and its caller here is the goroutine feeding audio.
+	//
+	// All four under audioMu: registration runs on the reconnect loop while
+	// the plane changes hands on whichever goroutine is playing.
+	audioSource func() string
+	audioNext   string
+	audioHas    bool
+	audioWake   chan struct{}
+	audioMu     sync.Mutex
 	// shellsLive counts running shell sessions — the dashboard console and
 	// the controller's programmatic ones (OTA, asset pushes) alike.
 	shellsLive atomic.Int32
@@ -198,13 +238,58 @@ func NewControlClient(
 	micStartCallback MicStartCallback,
 	micStopCallback MicStopCallback,
 ) *ControlClient {
-	return &ControlClient{
+	c := &ControlClient{
 		deviceID:         deviceID,
 		ledCallback:      ledCallback,
 		micStartCallback: micStartCallback,
 		micStopCallback:  micStopCallback,
+		audioWake:        make(chan struct{}, 1),
 		pair:             newPairState(),
 	}
+	go c.audioSourceSender()
+	return c
+}
+
+// audioSourceSender is the one goroutine that writes plane handovers to the
+// control socket, so nothing on the audio path ever waits for one.
+//
+// It runs for the life of the process rather than being started on demand:
+// there is exactly one control client, the goroutine costs a few kilobytes of
+// stack, and a lazily started one is a second thing to get right on a path
+// whose whole purpose is not being in anybody's way.
+func (c *ControlClient) audioSourceSender() {
+	for range c.audioWake {
+		c.audioMu.Lock()
+		src, has := c.audioNext, c.audioHas
+		c.audioHas = false
+		c.audioMu.Unlock()
+		if !has {
+			continue
+		}
+		log.Printf("[music] plane owner: %s", src)
+		_ = c.writeJSON(map[string]interface{}{
+			"type":   "audio_source",
+			"source": src,
+		})
+	}
+}
+
+// SetAudioSourceFunc registers the reader for the music plane's current
+// owner. Set once at wiring time, before the control client connects.
+func (c *ControlClient) SetAudioSourceFunc(fn func() string) {
+	c.audioMu.Lock()
+	defer c.audioMu.Unlock()
+	c.audioSource = fn
+}
+
+func (c *ControlClient) currentAudioSource() string {
+	c.audioMu.Lock()
+	fn := c.audioSource
+	c.audioMu.Unlock()
+	if fn == nil {
+		return "none"
+	}
+	return fn()
 }
 
 func (c *ControlClient) OnLEDAnim(cb LEDAnimCallback)             { c.ledAnimCallback = cb }
@@ -217,6 +302,8 @@ func (c *ControlClient) OnConfigApplied(cb ConfigAppliedCallback) { c.configAppl
 func (c *ControlClient) OnPlayCue(cb func(string))                { c.playCueCallback = cb }
 func (c *ControlClient) OnIdentify(cb StateCallback)              { c.identifyCallback = cb }
 func (c *ControlClient) OnVolumeSet(cb VolumeSetCallback)         { c.volumeSetCallback = cb }
+func (c *ControlClient) OnMuteSet(cb StateCallback)               { c.muteSetCallback = cb }
+func (c *ControlClient) OnEndpointRestart(cb func(string) bool)   { c.endpointRestartCallback = cb }
 func (c *ControlClient) OnBeamLock(cb BeamLockCallback)           { c.beamLockCallback = cb }
 func (c *ControlClient) OnSpeakerFlush(cb StateCallback)          { c.speakerFlushCallback = cb }
 func (c *ControlClient) OnMusicFlush(cb StateCallback)            { c.musicFlushCallback = cb }
@@ -321,6 +408,37 @@ func (c *ControlClient) Run(ctx context.Context, data *DataClient) error {
 	targetIdx := 0
 	targetAttempts := 0
 	passNum := 0
+	// How long this device has been without a controller, and the gate that
+	// decides when that is worth a line on /data.
+	//
+	// It has to live HERE rather than only in the mDNS search, and that is
+	// the half that was missing. A device which finds the controller every
+	// round and never registers — pending approval, a token the controller
+	// rejects, a TLS listener it cannot complete against — spends no time
+	// inside FindServer at all, so a search-scoped record says nothing about
+	// it. From the outside the two are the same device pulsing orange for
+	// twenty minutes, and telling them apart afterwards is the whole job.
+	offlineSince := time.Now()
+	var offline bootlog.Escalator
+
+	// What the last attempt at the remembered controller did, for the record
+	// on /data. Its default says the search has not run yet rather than
+	// asserting anything about the network.
+	lastProbe := "not yet probed"
+
+	// Seed the fast path from the last registration, which may have been a
+	// previous PROCESS — an OTA restart has no memory and would otherwise
+	// have to rediscover, which is the failure this whole cache exists for.
+	// Only ever a hint: the probe below decides whether it is still true.
+	c.serverAddrMu.Lock()
+	if c.lastServer == nil {
+		if cached := discovery.LoadEndpoint(discovery.CacheReadPath()); cached != nil {
+			c.lastServer = cached
+			log.Printf("[control] remembered controller %s — trying it before mDNS",
+				cached.Addr)
+		}
+	}
+	c.serverAddrMu.Unlock()
 	// held: the last dial reached a controller that holds this device
 	// pending approval, or refuses its credentials. The ring stays on that
 	// state's own pulse across the redial; the orange "disconnected" pulse at
@@ -334,6 +452,11 @@ func (c *ControlClient) Run(ctx context.Context, data *DataClient) error {
 			return ctx.Err()
 		}
 
+		if offline.Due(time.Since(offlineSince)) {
+			bootlog.Appendf("no controller session for %s — %s, %s, %s",
+				time.Since(offlineSince).Round(time.Second),
+				discovery.DescribeLink(), lastProbe, wifi.Describe())
+		}
 		// Re-read every attempt, the same contract loadLinkCreds follows for
 		// the TLS credential files: a device stuck on a dead endpoint is
 		// exactly the one an operator cannot easily restart, so editing the
@@ -411,7 +534,59 @@ func (c *ControlClient) Run(ctx context.Context, data *DataClient) error {
 				c.disconnectedCallback()
 			}
 
-			server, dialErr = c.findController(ctx)
+			// Fast path: try the last-known controller address before mDNS.
+			// Speeds up ordinary reconnects, and after a WiFi network change
+			// it's what makes a controller on a different subnet reachable at
+			// all (multicast rarely crosses subnets, so mDNS alone would fail
+			// the change's reconnect gate and revert a working network).
+			// The probe targets the plain port — it's a reachability check,
+			// not a plane choice; connect() re-decides ws vs wss every dial.
+			server = c.lastKnownServer()
+			if server != nil && server.TLSPort == 0 && loadLinkCreds().tlsConf != nil {
+				// CA installed but the cached endpoint predates the
+				// controller's TLS listener (e.g. controller upgraded, or an
+				// approval just installed credentials, mid-run). One fresh browse so
+				// the tls_port TXT is picked up; keep the cached endpoint if
+				// mDNS fails — after a WiFi change the controller can sit on
+				// another subnet where multicast doesn't reach.
+				if found, err := discovery.FindServerOnce(ctx); err == nil && found != nil {
+					server = found
+				}
+			}
+			if server != nil && probeTCP(server.Addr, 3*time.Second) {
+				lastProbe = fmt.Sprintf("remembered %s answered", server.Addr)
+				log.Printf("[control] Last-known controller %s reachable — skipping mDNS", server.Addr)
+			} else {
+				// Which of the two failed is the whole diagnosis, so the
+				// record says it. A remembered address that does not answer
+				// while the device holds an IP is a UNICAST failure — the
+				// network, not multicast; no remembered address at all, or
+				// one that answers while nothing else works, points the other
+				// way. Without this the log says "no controller" for both.
+				if server == nil {
+					lastProbe = "no remembered controller — mDNS only"
+				} else {
+					lastProbe = fmt.Sprintf("remembered %s did not answer", server.Addr)
+				}
+				// ONE failed probe must not retire the unicast path for the
+				// length of the outage, and it used to: FindServer browses
+				// and nothing else. The moment the probe is guaranteed to
+				// fail is a controller RESTART — its listener is down for a
+				// container restart and back seconds later — so the failure
+				// that costs the most is also the most recoverable one.
+				// Re-tested every round; see discovery.FindServerWith.
+				remembered := server
+				found, err := discovery.FindServerWith(ctx, func(context.Context) *discovery.ServerInfo {
+					if remembered == nil || !probeTCP(remembered.Addr, probeRecheckTimeout) {
+						return nil
+					}
+					return remembered
+				})
+				if err != nil {
+					return err
+				}
+				server = found
+			}
 		}
 
 		var err error
@@ -433,6 +608,24 @@ func (c *ControlClient) Run(ctx context.Context, data *DataClient) error {
 			// than special-casing "nothing to try." healthy stays false: no
 			// connection was even attempted.
 			err = dialErr
+		}
+
+		// The all-clear rides `healthy` rather than a registration count, and
+		// upstream's flag is the better signal for it: it is set at the read
+		// loop's exit, the one place a connection that LASTED can be told
+		// from one that was accepted and dropped. An outage report a flap
+		// cancels is worse than none, because it says the problem went away.
+		if healthy {
+			// The session reached the controller, so whatever this outage
+			// was, it is over. Report it only if anybody was told about it:
+			// an all-clear for something nobody heard is a flash write for
+			// nothing.
+			if offline.Reported() > 0 {
+				bootlog.Appendf("controller session established after %s offline",
+					time.Since(offlineSince).Round(time.Second))
+			}
+			offline.Reset()
+			offlineSince = time.Now()
 		}
 
 		wasHeld := held
@@ -585,6 +778,39 @@ const staticHealthyDuration = 30 * time.Second
 // c.connectedCallback fires counts as "connected" yet), computed for real
 // only at the read loop's exit, the one place a healthy connection can
 // still end up back here.
+
+// airplay2Wanted is the SETTING, read fresh, so airplay_status describes the
+// receiver this device would actually run rather than a fixed path.
+//
+// Read here rather than kept in internal/airplay, because that package has no
+// business importing the config: it is handed what to do, the same way the
+// name and the volume handler reach it.
+func airplay2Wanted() bool {
+	snap := config.Get().Snapshot()
+	return snap.Airplay2Enabled != nil && *snap.Airplay2Enabled
+}
+
+// AirPlayRunningBinary reports the receiver file currently executing, or "" if
+// none is. Set by cmd at startup; nil until then, and nil in every test that
+// does not care.
+//
+// A hook rather than a read, because this one cannot be derived from anything
+// this package can reach: the setting above is in the config and the RUNNING
+// file is a property of a process only internal/airplay's client knows about.
+// Wiring the client in here instead would put the audio stack behind the
+// control plane's imports for one string.
+//
+// It exists because the two disagree, and the panel built from the setting
+// said "classic AirPlay" about a device running the AirPlay 2 receiver (#326).
+var AirPlayRunningBinary func() string
+
+func airplayRunningBinary() string {
+	if AirPlayRunningBinary == nil {
+		return ""
+	}
+	return AirPlayRunningBinary()
+}
+
 func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInfo, data *DataClient) (bool, error) {
 	var connectedAt time.Time
 
@@ -638,6 +864,12 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 	c.lastServer = server
 	c.serverAddrMu.Unlock()
 
+	// And on /data, so the NEXT PROCESS has it too. In memory this survives
+	// a reconnect and nothing else; the restart that needs it most — every
+	// OTA — starts with an empty field and only mDNS to fall back on. See
+	// discovery.CachePath. Written only when it has changed.
+	discovery.SaveEndpoint(discovery.CachePath, server)
+
 	reg := map[string]interface{}{
 		"type":      "register",
 		"device_id": c.deviceID,
@@ -660,6 +892,23 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 		// the support bundle does not collect. Costs one small object per
 		// registration.
 		"ambient_light_status": als.Report(),
+		// Whether librespot is actually on this device, and why not when it
+		// is not. Same reasoning as ambient_light_status: a capability says
+		// WHAT the firmware can do, and when the answer to "why is this off"
+		// is a missing file, nobody can tell that from a broken feature
+		// without a shell session on the user's own hardware.
+		"spotify_status": spotify.Report(),
+		"airplay_status": airplay.Report(airplay2Wanted(), airplayRunningBinary()),
+		// Whether the getaddrinfo shim is installed, and whether this device
+		// needs one at all. Beside the two above and for their reason: on
+		// emOS without it, BOTH endpoints start, retry every 60 seconds and
+		// never resolve a name, and every other panel reads healthy while
+		// they do it (#263).
+		//
+		// `needed` rides with it because the controller cannot work it out
+		// twice: absence on a FireOS device is correct and must not be
+		// offered as an install, and absence on an emOS one is the fault.
+		"resolver_status": endpoint.ResolverStatus().Report(),
 		// Which userspace this firmware booted on — see internal/platform.
 		//
 		// On REGISTRATION and not the stats tick, which is where it was first
@@ -675,6 +924,35 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 		// before the network is up, exactly like ambient_light_status above —
 		// nothing about it needs re-reporting every 30 seconds.
 		"base_os": platform.Base(),
+		// WHICH emOS, for the same reason and in the same breath. Also a
+		// static property of the boot — VERSION_ID is stamped into
+		// /etc/os-release when the image is built — and read out of the file
+		// platform.Base() already opens, so it costs nothing extra.
+		//
+		// It rides here rather than being probed because the question it
+		// answers is about the FLEET: whether anything needs updating, asked
+		// of devices that are mostly offline. The controller's only way to
+		// learn it was a ~26s shell round trip per device, which is fine for
+		// a tab somebody deliberately opened and impossible for a list — so
+		// the emOS version could not appear anywhere a person would notice it
+		// (#255).
+		//
+		// EMPTY on FireOS, where it means nothing, and ABSENT on firmware
+		// older than this. Both resolve to "no version known", and neither
+		// may be read as up to date — the distinction that matters is made
+		// by base_os right beside it: no version WITH base_os "emos" is a
+		// device running emOS whose version nobody can see, which is a thing
+		// to say out loud rather than to smooth over.
+		"emos_ver": platform.Ver(),
+		// Which source owns the music plane at this instant. On the REGISTER
+		// message and not only on the change event, for base_os's reason
+		// turned round: the controller's aggregate is edge-driven, so a
+		// device that reconnects mid-track would otherwise be reported silent
+		// until the track ended — the amplifier switching away from a room
+		// that is still playing music, which is the exact failure this
+		// feature exists to prevent. Almost always "none"; the one time it is
+		// not is the one time it matters.
+		"audio_source": c.currentAudioSource(),
 		// Which board detection matched (pkg/board), "unknown" when none did.
 		// The controller names the model in Home Assistant from it.
 		"board": board.IDOf(board.Current()),
@@ -777,6 +1055,7 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 		c.connMu.Unlock()
 	}()
 
+	c.registrations.Add(1)
 	if c.connectedCallback != nil {
 		c.connectedCallback()
 	}
@@ -891,6 +1170,59 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 			if err := json.Unmarshal(raw, &msg); err == nil && c.volumeSetCallback != nil {
 				c.volumeSetCallback(msg.Level)
 			}
+
+		case "mute_set":
+			// Home Assistant muting the microphone. It can MUTE and it
+			// cannot unmute, and the message shape is what enforces that:
+			// there is no boolean here to set to false.
+			//
+			// A `{"muted": bool}` field would have read more naturally and
+			// been wrong, because the one-way rule would then live in a
+			// runtime check somewhere — one that a later handler, a retry
+			// path or a well-meaning refactor can drop without anything
+			// failing. A message that cannot express "unmute" cannot have
+			// that check forgotten.
+			//
+			// The reason for the rule: unmuting is a PHYSICAL act. Someone
+			// muted this microphone by pressing the button on the device,
+			// and giving it back over the network means a mistaken
+			// automation, a shared Home Assistant login or a compromised
+			// controller can reopen a microphone in someone's home while
+			// the room believes it is off. The button LED is the promise
+			// and only the button may take it back. This is the same
+			// reasoning that already makes mute device-sovereign: the
+			// controller cannot start the mic while muted, and the ADC mute
+			// is enforced in hardware regardless.
+			if c.muteSetCallback != nil {
+				c.muteSetCallback()
+			}
+
+		case "endpoint_restart":
+			// A new binary was just written over a running endpoint. A
+			// rename replaces the directory entry, not the inode the
+			// process is executing, so without this it carries on running
+			// the OLD code indefinitely — and the install looked perfect.
+			//
+			// The controller decides WHETHER to ask: it knows which source
+			// owns the music plane, so it can tell an idle endpoint from
+			// one somebody is listening to. This is only the verb, and it
+			// answers whether it actually did anything.
+			var msg struct {
+				Kind string `json:"kind"`
+			}
+			_ = json.Unmarshal(raw, &msg)
+			restarted := false
+			if c.endpointRestartCallback != nil {
+				restarted = c.endpointRestartCallback(msg.Kind)
+			}
+			// Answered even when nothing happened, and that is the point:
+			// the controller must not report "restarted" for a device that
+			// ignored the message or had nothing to restart.
+			_ = c.writeJSON(map[string]interface{}{
+				"type":      "endpoint_restart_result",
+				"kind":      msg.Kind,
+				"restarted": restarted,
+			})
 
 		case "config":
 			var msg config.ConfigMessage
@@ -1328,6 +1660,38 @@ func capabilities() []string {
 	// reason: proving ch8 is a loopback needs the speaker to have played,
 	// which has not happened at registration.
 	//
+	// "mute_set": this firmware accepts a mute command over the control
+	// plane. Announced rather than assumed for the reason every entry here
+	// is: older firmware ignores unknown message types silently, so a
+	// controller that sent mute_set to it would offer Home Assistant a
+	// switch that reports success and closes no microphone — the exact
+	// shape of "a control that cannot act must say so" this list exists to
+	// prevent. Note the capability says the device can be muted remotely
+	// and says nothing about unmuting, because no firmware will ever do
+	// that: the message carries no boolean for it.
+	//
+	// "output_chain": this firmware applies EQ, bass guard and limiter
+	// itself, POST-MIX, so the controller must stand down and send unshaped
+	// audio. Getting this wrong in either direction is audible: a controller
+	// that keeps shaping puts two limiters in series, and one that stands
+	// down for a device without the capability ships audio nobody shaped.
+	// It is announced separately from "audio_mix" even though both concern
+	// the same ALSA write, because the fleet already contains firmware that
+	// mixes and does not shape.
+	// "sendspin": this firmware can join a Music Assistant group directly,
+	// with no controller hop. Announced so the controller can offer the
+	// setting only where it does something — and because it changes what
+	// the controller can assume about the music plane: a device that speaks
+	// Sendspin has a second producer of that plane, so a controller reading
+	// "music is playing" can no longer conclude that it is the one playing
+	// it.
+	// "spotify": this firmware knows how to run a Spotify Connect endpoint.
+	// It says the SUPERVISOR exists and says nothing about whether the
+	// librespot binary is actually installed — that is a runtime answer and
+	// rides the register message as spotify_status, the same "could it" vs
+	// "is it" split as aec_hw_ref against aecRef. A capability cannot carry
+	// it: the binary is pushed by the controller and can arrive, or be
+	// removed, long after registration.
 	// "oww_local_only": this firmware can listen privately — score locally
 	// and send nothing until its own wake word fires (docs/listening.md).
 	// Whether it IS doing so is listen_state, for the aec_hw_ref reason: it
@@ -1403,9 +1767,22 @@ func capabilities() []string {
 	// it IS on is listen_state's wakeClips.
 	caps := []string{"speaker", "leds", "led_anim", "buttons", "wake_word_2",
 		"oww_shadow", "oww_trigger", "button_hold", "audio_mix",
-		"aec_hw_ref", "oww_local_only", "output_chain", "wake_cue", "volume_cue", "remote_volume_arc",
-		"response_level", "wake_mic", "pairing", "no_speech_timeout_s",
-		"wake_word_off", "sendspin", "identify_ring", "playback_start", "wake_clip", "ble_connect"}
+		// Fork-eigene Fähigkeiten stehen hier neben upstreams; die Liste ist
+		// die VEREINIGUNG beider Seiten, weil eine fehlende Fähigkeit still
+		// ist: der Controller bietet das Bedienelement dann gar nicht an.
+		"aec_hw_ref", "mute_set", "output_chain", "oww_local_only",
+		"wake_cue", "volume_cue", "remote_volume_arc", "response_level",
+		"wake_mic", "pairing", "no_speech_timeout_s", "wake_word_off",
+		"sendspin", "identify_ring", "playback_start", "wake_clip",
+		"ble_connect",
+		// Die Streaming-Endpunkte dieses Forks. "spotify"/"airplay" sagen,
+		// dass die FIRMWARE einen Empfänger starten kann; ob die Binärdatei
+		// da ist, sagt spotify_status/airplay_status auf der Registrierung.
+		"spotify", "airplay", "airplay2",
+		// Diese Firmware meldet, welche Quelle ihre Musikebene besitzt —
+		// ohne das meldet der HA-media_player idle über hörbarer Musik.
+		"audio_state", "endpoint_health", "endpoint_restart", "gai_shim",
+	}
 	if MicUnavailable() == "" {
 		caps = append(caps, "mic")
 	}
@@ -1414,6 +1791,9 @@ func capabilities() []string {
 	}
 	if als.Present() {
 		caps = append(caps, "ambient_light")
+	}
+	if jack.Present() {
+		caps = append(caps, "jack_detect")
 	}
 	if thermalReadable() {
 		caps = append(caps, "thermal")
@@ -1472,6 +1852,48 @@ func (c *ControlClient) SendAmbientLight(lux int) {
 		"type": "ambient_light",
 		"lux":  lux,
 	})
+}
+
+// SendAudioSource reports that the music plane changed hands.
+//
+// It is what lets Home Assistant know this Echo is audible when nothing of
+// ours is playing: Spotify Connect, AirPlay and Sendspin all run as programs
+// on the device, so the controller sends no frames for them and can see
+// nothing. The controller folds this together with its own voice and media
+// state (em_audiostate) into one answer an automation can switch an
+// amplifier's input on.
+//
+// IT MUST NOT BLOCK, and this is why it hands off rather than writing.
+// Its caller is the music plane arbiter's OnChange, which runs on the
+// CLAIMING goroutine — on the Sendspin path, the one feeding audio — and
+// writeJSON takes connMu and then parks for up to wsWriteWait (10s) on a
+// socket that has stopped draining. This fleet has measured 1.4s application
+// stalls from ordinary TCP retransmission, so that is not a hypothetical: it
+// would delay the start of the music by the length of the stall, at the exact
+// moment somebody pressed play.
+//
+// The handoff COALESCES rather than queueing. What travels is a level, not an
+// event — the plane's current owner — so a handover still waiting when a
+// newer one arrives is superseded rather than delayed behind it, and the
+// controller can never be left holding a source that stopped playing minutes
+// ago. Ordering is kept by there being exactly one sender goroutine.
+//
+// Silently dropped if not connected, and nothing is retried: the register
+// message carries the current source, so a reconnect resynchronises itself.
+func (c *ControlClient) SendAudioSource(source string) {
+	c.audioMu.Lock()
+	c.audioNext = source
+	c.audioHas = true
+	wake := c.audioWake
+	c.audioMu.Unlock()
+	if wake == nil {
+		return // zero-valued client (tests); nothing is listening anyway
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+		// Already awake and about to read audioNext, which is now ours.
+	}
 }
 
 // SendVolumeState notifies the controller of the current volume level
@@ -1750,6 +2172,18 @@ func (c *ControlClient) lastKnownServer() *discovery.ServerInfo {
 	defer c.serverAddrMu.RUnlock()
 	return c.lastServer
 }
+
+// probeRecheckTimeout bounds the remembered-address re-probe that runs before
+// every browse round while a device is searching.
+//
+// Shorter than the 3s the first probe gets, and deliberately so: that one
+// decides whether to skip mDNS entirely and is worth waiting on, while this
+// one runs repeatedly against a backoff that reaches 60s and only has to
+// notice that the controller came back. A LAN round trip to the controller
+// measures 1.2-1.9ms on this fleet, so a second is three orders of magnitude
+// of slack — and the cost of being wrong is one more browse round, not a
+// missed reconnect.
+const probeRecheckTimeout = time.Second
 
 // probeTCP reports whether addr (host:port) accepts a TCP connection
 // within timeout.
