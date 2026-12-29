@@ -19,6 +19,7 @@ this function on each of the two write paths.
 from pathlib import Path
 
 import pytest
+import apisrc
 
 import _sources
 
@@ -294,7 +295,7 @@ def test_the_device_path_excludes_state_keys_and_the_global_path_does_not():
     there. The per-device handler merges (`{**current, **values}`), which is
     what makes the exclusion safe on that side and only that side.
     """
-    src = (CONTROLLER / "em_api.py").read_text()
+    src = apisrc.source()
     dev = _handler_body(src, "_post_device_config")
     glob = _handler_body(src, "_post_global_config")
     assert "STATE_KEYS" in dev and "not in sections_mod.STATE_KEYS" in dev, (

@@ -46,7 +46,7 @@ def ha_select_update(option, config) -> str:
 
 
 def satellite(server):
-    s = em_esphome.EchoMuseSatellite(
+    s = em_esphome.RevoiceSatellite(
         device_id="G090LF0000000001", label="Test", mac_address="02:EC:00:00:00:01",
         oww_model_id="hey_computer_v2",
         oww_model_info=em_oww_metadata.WakeWord("Hey Computer", ("en",)),

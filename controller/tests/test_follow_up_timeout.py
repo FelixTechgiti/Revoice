@@ -87,7 +87,7 @@ def test_a_turn_opened_by_a_question_carries_its_window(monkeypatch):
 
 @pytest.mark.parametrize("locked", [False, True])
 def test_first_audio_after_six_seconds(monkeypatch, locked):
-    satellite = em_esphome.EchoMuseSatellite(
+    satellite = em_esphome.RevoiceSatellite(
         device_id="G090LF0000000001", label="Test", mac_address="02:EC:00:00:00:01",
         oww_model_id="hey_jarvis_v0.1", on_disconnected_cb=lambda *_: None,
         oww_model_info=None)
@@ -123,7 +123,7 @@ class _ClockQueue(asyncio.Queue):
 
 
 def _make_turn_fixture(monkeypatch, clock, *, save_utterances=False):
-    satellite = em_esphome.EchoMuseSatellite(
+    satellite = em_esphome.RevoiceSatellite(
         device_id="G090LF0000000001", label="Test", mac_address="02:EC:00:00:00:01",
         oww_model_id="hey_jarvis_v0.1", on_disconnected_cb=lambda *_: None,
         oww_model_info=None)

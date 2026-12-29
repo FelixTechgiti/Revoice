@@ -30,7 +30,7 @@ def _load():
     holding its own copy of the sentinels would pass while the device and the
     parser used different ones.
     """
-    src = (CONTROLLER / "em_api.py").read_text()
+    src = apisrc.source()
     head = src[src.index("PULL_CHUNK = 1 << 20"):
                src.index("async def _pull_range_from_device")]
     ns = {"asyncio": asyncio, "base64": base64, "hashlib": hashlib,

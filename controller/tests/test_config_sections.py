@@ -6,6 +6,7 @@ in DEFAULT_DEVICE_CONFIG that belongs to no section can never be overridden
 per device and never appears in the dashboard, and nothing else would notice.
 """
 import json
+import apisrc
 import re
 from pathlib import Path
 
@@ -421,7 +422,7 @@ def test_both_write_paths_use_storable_keys():
     migration did is not a fix.
     """
     controller = Path(__file__).resolve().parents[1]
-    api = (controller / "em_api.py").read_text()
+    api = apisrc.source()
     db  = (controller / "em_db.py").read_text()
 
     assert "sections_mod.storable_keys(new_sections)" in api, (

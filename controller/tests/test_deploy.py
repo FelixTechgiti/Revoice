@@ -7,6 +7,7 @@ glob has copied them all since #1252).
 """
 
 import _sources
+import apisrc
 import ast
 import fnmatch
 import re
@@ -721,7 +722,7 @@ def test_supervisor_log_path_matches_between_script_and_controller():
     root = Path(__file__).resolve().parent.parent
 
     script = (root / "device_payloads" / "start_server.sh").read_text()
-    api = (root / "em_api.py").read_text()
+    api = apisrc.source()
 
     import re
     m = re.search(r"^SUP_LOG=(\S+)", script, re.M)
@@ -826,7 +827,7 @@ def test_the_supervisor_log_can_be_fetched_without_a_failed_update():
     """
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
-    api = (root / "em_api.py").read_text()
+    api = apisrc.source()
 
     assert '/api/devices/{id}/supervisor_log' in api, \
         "no on-demand fetch for the device's persistent log"
@@ -3376,7 +3377,7 @@ def test_the_published_build_is_reachable_from_the_dashboard():
     """
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
-    api = (root / "em_api.py").read_text()
+    api = apisrc.source()
     jsx = (root / "static" / "dashboard.jsx").read_text()
 
     assert "use_published" in api, "no route to take the published build"
@@ -3459,7 +3460,7 @@ def test_a_database_row_is_never_read_with_dict_get():
     local is fine and stays unremarked.
     """
     root = Path(__file__).resolve().parent.parent
-    tree = ast.parse((root / "em_api.py").read_text())
+    tree = ast.parse(apisrc.source())
 
     # Which readers return a Row is read out of em_db's own annotations, not
     # from a list here — several `db.get_*` functions return a plain dict
@@ -3533,7 +3534,7 @@ def test_the_mdns_scan_answers_for_an_offline_device():
     prefer its current address over the stored one.
     """
     root = Path(__file__).resolve().parent.parent
-    src = (root / "em_api.py").read_text()
+    src = apisrc.source()
 
     fn = src[src.index("async def _get_device_mdns_scan"):]
     fn = fn[:fn.index("\n@", 1)] if "\n@" in fn[1:] else fn
@@ -3627,7 +3628,7 @@ def test_the_device_pull_uses_no_base64_flag_the_device_lacks():
     the other side.
     """
     import re
-    src = (CONTROLLER / "em_api.py").read_text()
+    src = apisrc.source()
     src = re.sub(r'"""[\s\S]*?"""', "", src)
     code = "\n".join(re.sub(r"#.*$", "", line) for line in src.splitlines())
 

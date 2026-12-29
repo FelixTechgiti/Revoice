@@ -50,6 +50,7 @@ import em_routes_auth
 import em_routes_config
 import em_routes_devices
 import em_routes_events
+import em_routes_fork
 import em_routes_link
 import em_routes_oww
 import em_routes_provision
@@ -123,6 +124,12 @@ async def create_app() -> web.Application:
     # Provisioning
     em_routes_provision.register(app)
     em_routes_link.register(app)
+
+    # Die Routen, die es nur auf diesem Fork gibt (em_routes_fork): Exec,
+    # die drei Diagnosen, der Endpunkt-Binaerspeicher und die beiden
+    # emOS-Routen. Eigene Datei, damit der naechste Upstream-Sync sie nicht
+    # anfasst.
+    em_routes_fork.register(app)
 
     # Live events WebSocket
     em_routes_events.register(app)

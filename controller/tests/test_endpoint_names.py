@@ -6,6 +6,7 @@ separate push sites, and a fifth added without it hands that device its serial
 back with nothing failing.
 """
 import re
+import apisrc
 from pathlib import Path
 
 import em_endpoint_names as names
@@ -113,7 +114,7 @@ def test_the_guard_finds_the_pushes_it_is_guarding():
 
 
 def test_the_module_is_imported_where_it_is_used():
-    api = (CONTROLLER / "em_api.py").read_text()
+    api = apisrc.source()
     ctl = (CONTROLLER / "em_controller.py").read_text()
     assert "import em_endpoint_names" in api
     assert "import em_endpoint_names" in ctl

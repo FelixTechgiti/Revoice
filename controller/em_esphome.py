@@ -703,6 +703,28 @@ class RevoiceSatellite(SatelliteServerProtocol):
                         entity_category=api_pb2.ENTITY_CATEGORY_DIAGNOSTIC,
                         disabled_by_default=True,
                     )
+            # Microphone mute, as a switch that only closes.
+            #
+            # Turning it ON mutes the device. Turning it OFF does NOT unmute
+            # it: the switch snaps back and the microphone stays shut, and
+            # that is the feature rather than a limitation. Unmuting is a
+            # physical act — somebody pressed the button on the device, and
+            # handing the microphone back over the network would let a
+            # mistaken automation, a shared HA login or a compromised
+            # controller reopen a microphone in someone's home while the
+            # button's red LED still promises it is off.
+            #
+            # Gated on `mute_set` because older firmware ignores unknown
+            # control messages silently, which would make this a switch that
+            # reports success and mutes nothing.
+            if self._mute_set_capable:
+                yield api_pb2.ListEntitiesSwitchResponse(
+                    object_id="microphone_mute",
+                    key=MUTE_SWITCH_KEY,
+                    name="Microphone Mute",
+                    icon="mdi:microphone-off",
+                    device_class="switch",
+                )
             # Read-only (#438): a writable entity would be a remote unmute.
             # Beside the switch above rather than instead of it: the switch
             # is how HA CLOSES the microphone, this is how HA READS it, and

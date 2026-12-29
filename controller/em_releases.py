@@ -20,6 +20,7 @@ from typing import Optional
 import aiohttp
 
 import em_db as db
+import em_ghthrottle
 import em_dbwriter
 import em_events
 import em_emos_update
@@ -51,6 +52,16 @@ GITHUB_API_URL = "https://api.github.com/repos/{repo}/releases?per_page=100"
 _release_cache: dict = {}
 _release_cache_ts: float = 0.0
 RELEASE_CACHE_TTL = 60  # seconds
+
+# Eine Sperre fuer JEDE GitHub-Abfrage dieses Prozesses (#409). Das Limit
+# haengt an der ADRESSE: ist die Firmware-Abfrage abgewiesen, ist die
+# emOS-Abfrage eine Sekunde spaeter derselbe Client am selben Server, und sie
+# durchzulassen kostet eine Anfrage, die ohnehin nicht beantwortet wird — bei
+# einer sekundaeren Drossel verlaengert sie diese sogar. Was die Header
+# bedeuten und warum ein 403 OHNE Header auch eine Drossel ist, steht in
+# em_ghthrottle.
+_gh_gate = em_ghthrottle.Gate()
+
 
 # github.com answers an asset download with a 302 whose Content-Security-Policy
 # header is 9,243 bytes (measured 2026-10-24), and aiohttp refuses any header
@@ -227,6 +238,11 @@ async def fetch_firmware(force: bool = False) -> Optional[dict]:
     url  = GITHUB_API_URL.format(repo=repo)
 
     log.info(f"[api] Polling GitHub releases: {url}")
+    held = _gh_gate.blocked_for(time.monotonic())
+    if held > 0:
+        log.info(f"[api] Not polling GitHub: holding off {held:.0f}s "
+                 f"({_gh_gate.reason})")
+        return None
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(
@@ -235,9 +251,18 @@ async def fetch_firmware(force: bool = False) -> Optional[dict]:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status != 200:
+                    delay = _gh_gate.record_refusal(
+                        time.monotonic(), resp.status, resp.headers,
+                        now_epoch=time.time())
+                    if delay > 0:
+                        log.warning(
+                            f"[api] GitHub is rate-limiting this host "
+                            f"({resp.status}); holding every poll off for "
+                            f"{delay:.0f}s")
                     log.warning(f"[api] GitHub API returned {resp.status}")
                     return None
                 releases = await resp.json()
+        _gh_gate.record_success(time.monotonic())
 
         # Newest device firmware release this controller may offer: a GA
         # controller only GA (vX.Y.Z), an EA or dev controller EA
@@ -436,6 +461,11 @@ async def fetch_emos() -> Optional[dict]:
     repo = await asyncio.get_running_loop().run_in_executor(
         None, db.get_config, "github_repo", "wilbowes/EchoMuse")
     url = GITHUB_API_URL.format(repo=repo)
+    held = _gh_gate.blocked_for(time.monotonic())
+    if held > 0:
+        log.info(f"[api] Not polling GitHub: holding off {held:.0f}s "
+                 f"({_gh_gate.reason})")
+        return None
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(
@@ -444,9 +474,18 @@ async def fetch_emos() -> Optional[dict]:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status != 200:
+                    delay = _gh_gate.record_refusal(
+                        time.monotonic(), resp.status, resp.headers,
+                        now_epoch=time.time())
+                    if delay > 0:
+                        log.warning(
+                            f"[api] GitHub is rate-limiting this host "
+                            f"({resp.status}); holding every poll off for "
+                            f"{delay:.0f}s")
                     log.warning(f"[api] GitHub API returned {resp.status} for emOS releases")
                     return None
                 releases = await resp.json()
+        _gh_gate.record_success(time.monotonic())
     except Exception as e:
         log.warning(f"[api] Could not poll GitHub for emOS releases: {e}")
         return None

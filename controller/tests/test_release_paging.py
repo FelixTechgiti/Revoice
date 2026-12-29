@@ -16,6 +16,7 @@ constant and a URL, and the failure mode is silence.
 """
 
 import pathlib
+import apisrc
 import re
 
 import pytest
@@ -24,7 +25,7 @@ import em_endpoint_bins as bins
 import em_endpoint_release
 
 CONTROLLER = pathlib.Path(__file__).resolve().parents[1]
-SRC = (CONTROLLER / "em_api.py").read_text()
+SRC = apisrc.source()
 
 
 def test_the_page_is_big_enough_that_one_request_is_the_normal_case():

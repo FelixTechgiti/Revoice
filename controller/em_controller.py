@@ -81,6 +81,7 @@ import em_releases
 import em_state
 import em_auth as auth
 import em_api as api
+import em_autoupdate_loop
 import em_pki
 import em_hostip
 import em_pairing
@@ -675,6 +676,28 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
             await em_alarm.start_timer_alarm(_d)
         async def _stop_alarm(_d=_device_ref) -> None:
             await em_alarm.stop_timer_alarm(_d)
+        async def _set_mute(_d=_device_ref) -> None:
+            """
+            Home Assistant asked to mute this device's microphone.
+
+            One-way by construction, at three levels: this closure has no
+            unmute counterpart, the control message carries no boolean, and
+            the device's MuteOnly refuses to toggle. Any one of the three
+            would do; all three are there because the cost of getting it
+            wrong is a microphone that opens in someone's home without
+            anybody in the room touching it.
+
+            The device reports the change back on its own `mute_state`
+            message, exactly as it does for a button press, so nothing here
+            needs to update state or notify anyone.
+
+            Kept through the 2026-12-29 upstream sync, which has no
+            equivalent: upstream's rewrite left `set_mute=_set_mute` in the
+            call below with nothing defining it, so a device registering
+            would have died with NameError. tests/test_mute_one_way.py is
+            what caught that.
+            """
+            await _d.send_control({"type": "mute_set"})
         async def _start_conversation(_d=_device_ref) -> None:
             # HA has finished asking; the answer is whatever is said next.
             # Same shape as the button turn — a deliberate act with no wake
@@ -1120,7 +1143,7 @@ async def main():
 
     release_task       = asyncio.create_task(em_releases.poll_loop())
     session_prune_task = asyncio.create_task(api.session_prune_loop())
-    auto_update_task   = asyncio.create_task(api.auto_update_loop())
+    auto_update_task   = asyncio.create_task(em_autoupdate_loop.auto_update_loop())
     loop_lag_task      = asyncio.create_task(event_loop_lag_monitor())
 
     # Device-link TLS: generate/load the CA + server cert. Failure to set

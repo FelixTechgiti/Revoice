@@ -19,6 +19,7 @@ conftest), so these are shape guards on the shipped source.
 """
 
 import re
+import apisrc
 from pathlib import Path
 
 CONTROLLER = Path(__file__).resolve().parents[1]
@@ -38,7 +39,7 @@ def _strip_py_comments(src: str) -> str:
 
 
 def _api_code() -> str:
-    return _strip_py_comments((CONTROLLER / "em_api.py").read_text())
+    return _strip_py_comments(apisrc.source())
 
 
 def test_no_handler_reads_the_registry_directly():

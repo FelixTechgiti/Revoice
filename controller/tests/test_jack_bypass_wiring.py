@@ -21,6 +21,7 @@ two halves.
 """
 
 import re
+import apisrc
 from pathlib import Path
 
 import em_config_sections as cs
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTROLLER = ROOT / "controller"
 DEVICE = ROOT / "device"
 
-API = (CONTROLLER / "em_api.py").read_text()
+API = apisrc.source()
 CTRL = (CONTROLLER / "em_controller.py").read_text()
 DASHBOARD = (CONTROLLER / "static" / "dashboard.jsx").read_text()
 CONFIG_GO = (DEVICE / "internal" / "config" / "config.go").read_text()
