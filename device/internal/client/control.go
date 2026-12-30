@@ -957,7 +957,7 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 		// switch showing off. Absence keeps meaning false, which is what
 		// firmware predating this field means; mute_state remains the
 		// authority for every change after this one.
-		"muted": mutedAtRegister(),
+		"muted":          mutedAtRegister(),
 		"spotify_status": spotify.Report(),
 		"airplay_status": airplay.Report(airplay2Wanted(), airplayRunningBinary()),
 		// Whether the getaddrinfo shim is installed, and whether this device
