@@ -1256,14 +1256,53 @@ def test_ingress_login_passes_the_real_deployment_flag_and_peer_address():
     assert "ingress_only=em_ingressauth.INGRESS_ONLY" in args, (
         "ingress_only must be em_ingressauth.INGRESS_ONLY, never a literal")
     # ...and that flag is the deployment's, read from the environment once.
+    # Which NAME it reads is the test below; here it only has to be read.
     flag = re.search(r"^INGRESS_ONLY = (.*)$",
                      _sources.source(CONTROLLER / "em_ingressauth.py"), re.M)
-    assert flag and "ECHOMUSE_HOME_ASSISTANT_INGRESS" in flag.group(1), (
+    assert flag and "os.environ" in flag.group(1), (
         "INGRESS_ONLY must come from the add-on's environment")
     assert "remote=request.remote" in args, (
         "remote must be the live peer address, never a literal")
     for literal in ("ingress_only=True", "remote=em_ingressauth.INGRESS_GATEWAY_IP"):
         assert literal not in args, f"{literal} defeats the check entirely"
+
+
+def test_the_addon_sets_the_ingress_variable_the_code_reads():
+    """
+    The add-on's `environment` block and em_ingressauth must name the SAME
+    variable, and neither may be asserted against a literal written here.
+
+    They came apart on 2026-12-29 and nobody noticed for a day. Upstream's
+    #924 moved INGRESS_ONLY out of em_api into em_ingressauth and brought
+    upstream's spelling with it, so config.yaml set
+    REVOICE_HOME_ASSISTANT_INGRESS while the code read ECHOMUSE_… . The
+    flag was then false on every add-on install: the ingress login was
+    refused, and the dashboard asked for a username and password that an
+    add-on user has never had. Reported from a running fleet on 2026-12-30.
+
+    The test that stood here asserted the literal `ECHOMUSE_…`, which the
+    sync updated along with the code — a guard comparing one half against a
+    copy of itself. It reads config.yaml now, so the two halves compare
+    against each other. Both channels, since controller-ea/ is generated.
+    """
+    src = _sources.source(CONTROLLER / "em_ingressauth.py")
+    read = set(re.findall(r'"([A-Z0-9_]*HOME_ASSISTANT_INGRESS)"', src))
+    assert read, "em_ingressauth names no ingress environment variable"
+
+    for channel in ("controller", "controller-ea"):
+        config = (CONTROLLER.parent / channel / "config.yaml").read_text()
+        env = re.search(r"^environment:\n((?:[ \t]+.*\n)+)", config, re.M)
+        assert env, f"{channel}/config.yaml has no environment block"
+        set_here = set(re.findall(r'^\s*([A-Z0-9_]*HOME_ASSISTANT_INGRESS):',
+                                  env.group(1), re.M))
+        assert set_here, f"{channel}/config.yaml sets no ingress variable"
+        missing = set_here - read
+        assert not missing, (
+            f"{channel}/config.yaml sets {sorted(missing)}, which "
+            "em_ingressauth does not read: the add-on's dashboard falls back "
+            "to a login nobody has an account for. Add the name, never swap "
+            "it — a container may still be started with the old one."
+        )
 
 
 def test_ingress_login_is_the_only_reader_of_the_remote_user_headers():

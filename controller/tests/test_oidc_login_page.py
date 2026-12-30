@@ -14,6 +14,7 @@ still renders a plausible page:
     ingress where the dashboard is not at the site root.
 """
 
+import re
 from pathlib import Path
 
 CONTROLLER = Path(__file__).resolve().parents[1]
@@ -71,3 +72,37 @@ def test_an_unreachable_provider_does_not_take_the_password_form_away():
     # message and leave the page half-drawn.
     body = _fn("applySso")
     assert "try {" in body and "catch" in body
+
+
+def test_every_class_the_login_page_uses_is_styled():
+    """
+    A class in the markup with no rule behind it is styling the browser
+    drops without a word — the page still renders, in browser defaults.
+
+    It shipped that way in 2.80.0-fx.1. The sync of 2026-12-29 replaced the
+    wordmark (`.brand`, "Rev" + the ring as its "o" + "ice") with upstream's
+    drawing of the hardware, and took the MARKUP without the STYLESHEET: a
+    180px drawing with no rules, an unstyled `h1`, and the wordmark's second
+    half left behind, so the login page read "ice" beside a giant Echo.
+    Reported from a running install on 2026-12-30.
+
+    Only this direction is pinned. A rule nothing uses is dead weight and
+    not a fault a user sees, and the page's own comments name classes that
+    have been removed on purpose.
+    """
+    page = PAGE
+    style = "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
+    markup = re.sub(r"<style[^>]*>.*?</style>", "", page, flags=re.S)
+
+    defined = set(re.findall(r"\.([A-Za-z][\w-]*)", style))
+    used: set[str] = set()
+    for attr in re.findall(r'class="([^"]*)"', markup):
+        used |= set(attr.split())
+    for name in re.findall(r"classList\.(?:add|remove|toggle|contains)\("
+                           r"['\"]([^'\"]+)['\"]", page):
+        used.add(name)
+
+    missing = sorted(used - defined)
+    assert not missing, (
+        f"the login page uses {missing} with no rule behind them"
+    )
