@@ -259,6 +259,30 @@ release. Both tiles are about the Echoes' firmware. The version next to
 the **EchoMuse** name at the top of the dashboard, such as `v2.28.0`,
 belongs to the controller App itself. Home Assistant updates the App.
 
+### The update check says it failed
+
+GitHub lets anyone ask 60 questions an hour, counted for your whole home
+network together, and Revoice asks four of them each time it looks for
+updates: Echo firmware, emOS, the streaming programs, and its own version.
+Open the Updates tab a few times and you run out. GitHub then refuses every
+question for a while, and each one comes back as a failed check — including
+the emOS line, which goes on showing the version you have beside a newest
+version of **unknown**. Nothing is broken and nothing is missing; you have
+run out of questions.
+
+It clears by itself within the hour. To stop it coming back, give Revoice a
+GitHub token, which raises the limit to 5,000 an hour:
+
+1. On github.com, open **Settings → Developer settings → Personal access
+   tokens → Fine-grained tokens** and select **Generate new token**.
+2. Give it a name and an expiry. **Leave every permission switched off** —
+   Revoice only reads public pages, and the token is there to identify the
+   request, not to open anything. Select **Generate token** and copy it.
+3. In Home Assistant, open Revoice's **Configuration** tab, paste it into
+   **GitHub token** and save. The App restarts by itself.
+
+The field is masked, and the token is left out of support bundles.
+
 A firmware update is the low-risk kind of update. It goes into the Echo's
 spare firmware slot, and the old version stays in the other slot. If the
 new version fails to start three times, the Echo goes back to the old one

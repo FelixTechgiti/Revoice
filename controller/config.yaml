@@ -85,6 +85,14 @@ options:
   # logger alone. A pair naming something that is not a logger is reported
   # in the log and skipped rather than refused.
   log_levels: ""
+  # A GitHub token, so the release checks are not anonymous. Anonymous
+  # GitHub allows 60 requests an hour per ADDRESS, and this controller
+  # spends them on four questions (firmware, emOS, endpoint binaries and
+  # its own tags) — a household runs out, and then every check reports a
+  # failure that reads as "nothing is published". A token with NO scopes
+  # is enough for public repositories and takes the budget to 5,000.
+  # Empty is supported and is the default.
+  github_token: ""
   # Path to a PEM CA certificate to trust, for a Home Assistant served
   # over HTTPS with a private CA. Put the file in Home Assistant's /ssl
   # folder and give the path as /ssl/<filename>.
@@ -109,5 +117,6 @@ schema:
   require_device_tls: "bool"
   debug: "bool"
   log_levels: "str"
+  github_token: "password?"
   extra_ca_cert: "str?"
   tts_wait_timeout: "int(5,120)"

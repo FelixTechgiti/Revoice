@@ -40,6 +40,7 @@ OPTION_ENV_VARS = {
     "require_device_tls": "REQUIRE_DEVICE_TLS",
     "debug": "DEBUG",
     "log_levels": "LOG_LEVELS",
+    "github_token": "EM_GITHUB_TOKEN",
     "extra_ca_cert": "EM_EXTRA_CA_CERT",
     "tts_wait_timeout": "EM_TTS_WAIT_TIMEOUT",
 }
