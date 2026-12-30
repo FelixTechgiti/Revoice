@@ -200,7 +200,11 @@ def _go_src(name: str) -> str:
 
 def test_the_register_message_carries_the_mute_state():
     ctl = _go_src("internal/client/control.go")
-    assert '"muted": mutedAtRegister(),' in ctl, (
+    # Whitespace-tolerant: gofmt aligns the values of a map literal into a
+    # column, so the gap after the key widens whenever a longer key is added
+    # beside it. A guard pinning the exact spacing fails on a reformat that
+    # changed nothing it is about.
+    assert re.search(r'"muted":\s*mutedAtRegister\(\),', ctl), (
         "the register message no longer carries the mute state, so a "
         "reconnect loses it")
     assert "var MutedAtRegister func() bool" in ctl
