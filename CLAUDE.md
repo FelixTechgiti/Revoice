@@ -13,6 +13,376 @@ JOURNAL.md is an archive to 2026-10-25. **A finding that produces no commit**
 (a measurement, a cause ruled out, a hardware fact) **goes in
 `docs/history/<area>.md` as a dated bullet under the matching heading.**
 
+## Arbeitsregeln für diesen Fork
+
+**Dieser Abschnitt ist deutsch, alles darunter bleibt englisch**, und das ist
+kein Stilbruch, sondern die billigere Hälfte einer Abwägung: Der Rest dieser
+Datei ist geerbte Projektkenntnis, die mit Upstream merged. Eine übersetzte
+Fassung wäre bei jedem Sync ein Vollkonflikt auf der ganzen Datei — derselbe
+Grund, aus dem der Go-Modulpfad `github.com/wilbowes/EchoMuse` heißt. Neue
+Regeln dieses Forks stehen hier; sie stammen aus `FelixTechgiti/FahrliX` und
+gelten, weil sie dort jeweils etwas gekostet haben.
+
+**Die drei, die am meisten kosten, wenn sie fehlen:** vor dem ersten Code
+prüfen, ob es schon jemand tut (§1) · keine Backticks in einem Argument, das
+die Shell ersetzt (§2) · dazusagen, WIE verifiziert wurde (§3).
+
+### §1 Vor dem ersten Code: prüfen und anmelden
+
+Mehrere Sitzungen können parallel an diesem Repo arbeiten. Doppelt gebaute
+Arbeit ist der teuerste vermeidbare Fehler, weil eine fertige Lösung weg muss.
+
+```bash
+gh issue view <nr>                   # Zuweisung + Kommentare
+gh pr list --state open              # offener PR dazu?
+git fetch origin && git branch -r    # existiert schon ein Branch?
+git log --oneline origin/main -15    # oft wird gemergt, ohne dass ein Branch bleibt
+```
+
+Dann **anmelden — zuweisen und kommentieren**. Die Zuweisung allein
+benachrichtigt niemanden, der Kommentar tut es:
+
+```bash
+gh issue edit <nr> --add-assignee @me
+gh issue comment <nr> --body-file /tmp/kommentar.md
+```
+
+- **Ohne Issue** nichts bauen, was größer als ein Einzeiler ist. Ein Issue
+  anzulegen ist das Gegenteil einer Reservierung — es macht die Aufgabe erst
+  sichtbar; also auch bei einem gerade selbst angelegten Issue anmelden.
+- **Nach jeder längeren Pause erneut prüfen.** Ein „übernehme ich" von gestern
+  ist keine Reservierung.
+- **Die Prüfung gilt auch für Untersuchungen, nicht nur für Code.** Verdoppelte
+  Diagnosezeit ist bei einem flüchtigen Fehler der teuerste Teil.
+- **Ist es doch passiert: die gemergte Fassung gewinnt**, auch wenn die eigene
+  für besser gehalten wird. Nicht drüberschieben — beisteuern, was ihr fehlt
+  (Tests, Randfälle, Doku), und Abweichungen am Issue zur Diskussion stellen.
+  Eine Gegenmessung, die der anderen widerspricht, ist mehr wert als eine
+  zweite Lösung.
+
+### §2 Backticks in Shell-Argumenten
+
+**An jeder Stelle, an der die Shell den Inhalt ersetzt, führt sie Backticks als
+Befehl aus** — doppelt gequotete Argumente und Here-Dokumente ohne
+Anführungszeichen am Begrenzer. Die Bedingung ist das Ersetzen, nicht ein
+bestimmter Unterbefehl: `gh issue comment --body`, `gh issue create --title`,
+`git commit -m`, `python3 - <<PYEND` sind alle betroffen.
+
+Das trifft dieses Repo härter als die meisten: Commit-Nachrichten und diese
+Datei nennen fast nur Symbole, Pfade und Flags — also Backticks.
+
+```bash
+git commit -F nachricht.txt             # statt -m "… `Symbol` …"
+gh issue comment <nr> --body-file datei.md
+gh issue create --title 'Titel mit `Symbol`'   # einfache Anführungszeichen
+cat > datei.md <<'EOF'                  # Begrenzer gequotet: nichts wird ersetzt
+EOF
+```
+
+**Der Begrenzer darf im Text nicht vorkommen.** Er wird an jeder Zeile geprüft,
+die genau so lautet — auch mitten in einem Codeblock. Ein Here-Dokument, das
+mit `ENDE` schließt und das Wort `ENDE` in einem Beispiel enthält, endet dort,
+und der Rest des Textes läuft als Shell-Befehle weiter.
+
+Zwei Dinge, die man sonst nicht bemerkt:
+
+- **Der Aufruf meldet Erfolg.** Der Schaden steht mitten im Text — aus einem
+  Symbol wird die Ausgabe eines Befehls oder nichts. Also **hinterher
+  gegenlesen**: `git log -1 --format=%B`, `gh issue view <nr> --json comments`.
+- **Der Schaden kann auch ein Hänger sein.** Ein `gh`- oder `git`-Aufruf, der
+  ungewöhnlich lange braucht, ist erst einmal ein Verdacht auf Backticks — der
+  eingesetzte Befehl kann alles sein, auch etwas, das Dateien anfasst.
+  Gegenlesen hilft dann nicht, weil nichts entsteht, was zu lesen wäre.
+
+Vor dem Merge lässt sich das reparieren (`git commit --amend -F datei`,
+`git push --force-with-lease`). Danach steht es in der Historie, und die ist
+das Projektgedächtnis.
+
+### §3 Was „fertig" heißt
+
+**Immer dazusagen, WIE verifiziert wurde**, mit genau diesen Worten, damit sie
+durchsuchbar bleiben:
+
+| Formel | heißt |
+|---|---|
+| am echten Gerät verifiziert | auf einem gerooteten Echo durchgespielt |
+| in CI verifiziert | `go test` / `pytest` / `go vet` gelaufen, keine Hardware |
+| nicht verifiziert | nur gebaut, sonst nichts |
+
+Die dritte wegzulassen, wenn sie zutrifft, ist schlimmer als ein roter Test:
+Der nächste verlässt sich auf etwas, das nie geprüft wurde.
+
+**Was nur am Gerät geht, wird ein Issue — kein Absatz im Chat.** Hardware ist
+hier die Ausnahme, nicht die Regel: Die Testsuiten decken absichtlich nur die
+reinen Logikmodule ab (siehe „Build and test quickref" unten), und der Rest
+lässt sich auf keinem Rechner beantworten. Ein Befund, der im Chat bleibt, ist
+verloren, sobald die Sitzung endet — und genau der wird gebraucht, wenn jemand
+das Gerät gerade in der Hand hat. Das Issue nennt: woran man Erfolg erkennt,
+woran Misserfolg, und was bei einem Fehlschlag mitzubringen ist.
+
+### §4 Git
+
+- **Vor JEDEM Push `git fetch origin`**, nicht nur zu Sitzungsbeginn.
+- **Für neue Arbeit immer ein neuer Branch ab aktuellem `main`**, und nach
+  einem Merge **nie** weiter auf denselben Branch pushen. GitHub hält den PR
+  für abgeschlossen; neue Commits hängen dann ohne offenen PR daran.
+- **Branches nach dem Merge löschen** (`gh pr merge --delete-branch`). Am
+  2026-09-12 gemessen: **114 Remote-Branches, 101 davon längst in `main`
+  gemergt.** Ein liegengebliebener Branch mit überholten Fassungen ist eine
+  Falle — wer daraus später einen PR öffnet, überschreibt die bessere Lösung.
+  **Ob eine Sitzung das selbst kann, hängt an ihrer Anmeldung** — siehe die
+  Tabelle in der Regel weiter unten. Mit der `gh`-Anmeldung dieses
+  Arbeitsplatzes geht es. Wo der `403` kommt, beim Merge in der Weboberfläche
+  löschen oder am Ende der Sitzung dazusagen, welche Branches offen sind —
+  sonst wächst die Liste genau so weit wie schon einmal.
+
+  **Die Bedingung ist GEMERGT, und beim selben Aufräumen wurde sie
+  überschritten**: 113 der 114 Refs fielen, aber nur 101 waren gemergt. Ein
+  gemergter Branch ist eine Kopie von etwas, das in `main` steht; ein
+  ungemergter ist die **einzige** Kopie seiner Arbeit. Vier davon sind in
+  offenen Issues benannt (#111, #112, #113, #114), jedes mit dem Satz „lebt nur
+  auf dem Branch X" — und X gibt es seitdem nicht mehr.
+
+  Verloren ist nichts, und das ist nachgesehen statt angenommen: die
+  Tip-Commits lösen über die API weiterhin auf und ihre Bäume lassen sich
+  vollständig lesen (`GET /repos/:o/:r/contents/<pfad>?ref=<sha>`).
+
+  **Ob `git fetch origin <sha>` eine unerreichbare SHA holt, hängt wieder an
+  der ANMELDUNG** — dieselbe Bedingung wie beim Schreiben, einen Absatz
+  weiter unten, und hier zum zweiten Mal zu weit aufgeschrieben worden. Mit
+  der `gh`-Anmeldung dieses Arbeitsplatzes geht es: gemessen an `c2e8d4a`
+  (Spitze eines gelöschten Branches, beweisbar kein Vorfahr von `main`) in
+  einem frischen leeren Klon, am 2026-09-12 und am 2026-09-13 erneut. Wo es
+  nicht geht, bleibt der API-Lesepfad oben.
+
+  Das zählt, weil #111–#114 SHAs als Wiederherstellungsweg nennen: Ein Satz,
+  der diesen Weg für tot erklärt, kostet den nächsten die Arbeit, die dort
+  archiviert ist.
+
+  Ein Commit ohne Ref hängt trotzdem daran, dass GitHub nicht aufräumt. Wer
+  so einen Branch löscht, hält die SHA in einem Issue fest; wer daraus wieder
+  Arbeit macht, legt zuerst wieder ein Ref an (`git push origin
+  <sha>:refs/heads/archive/<name>`, mit der `gh`-Anmeldung des
+  Arbeitsplatzes — über den Proxy einer Sitzung ist der Ref-Schreibpfad
+  geblockt, auch der, den `create_branch` nimmt).
+
+  **Und `git branch -r --merged` beantwortet die Bedingung nicht allein**: Ein
+  per SQUASH gemergter Branch taucht dort nie auf, weil sein Tip kein Vorfahr
+  von `main` ist — GitHub markiert den PR trotzdem als merged und lässt den
+  Branch stehen, wenn niemand `--delete-branch` gesagt hat. Am 2026-09-13 war
+  `fix/134-emos-wizard-advice` genau das: Inhalt in `main`, Tip kein Vorfahr.
+  Die Frage ist also „steckt der Inhalt in `main`" und nicht „sagt `--merged`
+  ja" — bei einem Squash antwortet der PR, bei einem Merge-Commit die
+  Vorfahrenschaft.
+- **Ein PR, der ein Issue erledigt, schließt es**: `Closes #nnn` im Rumpf, nicht
+  „Relates to #nnn". GitHub schließt nur bei den Schlüsselwörtern. Ein Fehler,
+  der längst behoben ist und offen dasteht, wird als nächstes priorisiert — und
+  das trifft ausgerechnet die heikelsten Punkte, weil die zuerst gebaut werden.
+  Bleibt ein Teil übrig, schließt der PR das Issue trotzdem, und der Rest wird
+  ein neues Issue; ein halb erledigtes offenes Issue verrät niemandem, was
+  daran noch fehlt.
+
+  **Und dasselbe Schlüsselwort wirkt ÜBERALL im Text, in jeder Funktion.**
+  GitHub sucht das Muster, nicht die Aussage: eine Frage, eine Verneinung, ein
+  Zitat, eine Erklärung des Fehlers — alles gleich. Am 2026-09-12 hat das
+  #142 **zweimal** geschlossen, und der zweite Fall ist der lehrreiche:
+
+  | Versuch | wo | Text |
+  |---|---|---|
+  | 1 | PR-Beschreibung | das Schließwort mit `#142`, als rhetorische Frage, mit „**Nein**, bleibt offen" dahinter |
+  | 2 | Squash-Nachricht | **dasselbe, in Anführungszeichen, als Beleg dafür dass Versuch 1 das Issue geschlossen hat** |
+
+  Die Regel stand nach Versuch 1 schon hier — als „nicht in einer Verneinung",
+  und das war zu eng. Der Fehler wurde beschrieben, indem er wiederholt wurde.
+  Dieselbe Form wie die Tag-Regel und die Branch-Regel weiter unten: der Fall,
+  an dem gemessen wurde, statt der Bedingung.
+
+  Praktisch heißt das: **das Wort gar nicht tippen, außer man meint es.** Ein
+  Issue, das offen bleiben soll, wird ohne Schlüsselwort genannt („#142 bleibt
+  offen — dies ist Spur 3 von dreien"). Wer den Fehler dokumentieren muss,
+  umschreibt das Muster, statt es zu setzen. In dieser Datei ist es harmlos —
+  Dateiinhalt schließt nichts; **gefährlich sind nur Commit-Nachricht und
+  PR-Beschreibung**, und das sind genau die beiden Stellen, an denen man beim
+  Erklären zitiert.
+
+  Und weil der Aufruf Erfolg meldet, gilt §2s zweite Hälfte auch hier:
+  **nach jedem Merge nachsehen, welche Issues er geschlossen hat.** Beim
+  zweiten Mal stand die Regel schon da und wurde nicht befolgt — die Prüfung
+  kostet einen Aufruf und ist das Einzige, was den Fehler sichtbar macht.
+
+- **Ein Merge nach `main` kann fremde offene PRs still brechen** — sie zweigen
+  von einem älteren Stand ab, und Git meldet den Konflikt erst dem, der später
+  rebast. Wer eine Datei groß umbaut, prüft danach, wer dieselbe Datei anfasst:
+  `gh pr list --json number,headRefName,files`.
+- **Was eine Sitzung an einer Ref schreiben darf, hängt an ihrer ANMELDUNG,
+  nicht daran, dass sie eine Sitzung ist.** Nur Anlegen und Fortschreiben geht
+  überall; alles andere wird von GitHub mit `403` auf `git-receive-pack`
+  abgelehnt — und die Fehlermeldung nennt das nicht: Git meldet `the remote end
+  hung up unexpectedly`, den 403 sieht nur, wer `GIT_CURL_VERBOSE=1` setzt.
+
+  Zwei Messungen vom 2026-09-12, beide an diesem Repo, mit
+  **unterschiedlichem Ergebnis** — deshalb steht hier die Anmeldung und nicht
+  „eine Sitzung":
+
+  | Anmeldung | Tag anlegen | gemergten Branch löschen |
+  |---|---|---|
+  | GitHub-App-Installationstoken (Sitzung über die Weboberfläche) | `403` | `403` |
+  | `gh`-Keyring-Anmeldung dieses Arbeitsplatzes (`repo`, `read:org`, `gist`) | nicht gemessen | **ging** — 113 Branches gelöscht, die Liste von 114 auf 1 gebracht |
+
+  **Für Tags ist der Weg `cut-release.yml`**, beschrieben unten unter
+  „Releasing on this fork" — erst dort lesen, nicht am Tag herumprobieren.
+  Fürs Löschen gilt: erst versuchen, und nur wenn der 403 kommt, die
+  Weboberfläche nehmen. Eine Sitzung, die es könnte und es aufgrund dieser
+  Regel nicht tut, händigt jemandem eine Liste von Knöpfen aus — genau das,
+  was weiter unten bei `cut-release.yml` als Fehler benannt ist.
+
+  **Hier stand am 2026-09-12 kurzzeitig „eine Sitzung darf nur anlegen und
+  fortschreiben", und das war zu weit** — dieselbe Form wie die Tag-Regel, die
+  es korrigiert hat, nur eine Ebene höher: Es nannte den Fall, an dem gemessen
+  wurde, statt die Bedingung. Die Bedingung ist das Token.
+
+### §5 Urheberschaft: kein Claude, in keinem Feld
+
+**Autor dieses Forks ist Felix Walser.** Entschieden am 2026-09-12; die
+Historie soll das abbilden, nicht das Werkzeug.
+
+**Die Bedingung ist die Zuschreibung, nicht der Trailer.** Der Trailer ist nur
+die Stelle, an der es am häufigsten auffällt; betroffen sind vier Felder, und
+jedes hat eine Selbstprüfung, die einen Aufruf kostet:
+
+| Feld | Selbstprüfung |
+|---|---|
+| Commit-Autor | `git log -1 --format='%an <%ae>'` |
+| Trailer in der Nachricht | `git log -1 --format=%B` |
+| Autor von Issue, PR und Kommentar | `gh api user --jq .login` — **vor** dem Anlegen |
+| Squash-Nachricht beim Merge | Titel und Rumpf selbst setzen |
+
+**Die dritte Zeile prüft niemand**, weil sie sich nicht wie Urheberschaft
+anfühlt: Ein Issue ist keine Arbeit am Code. Es steht aber in derselben Liste,
+und dort ist der Autor das Erste, was dasteht.
+
+**Das überschreibt die Voreinstellung der Sitzung.** Claude Code trägt von sich
+aus `Co-Authored-By` in Commits und einen „Generated with Claude Code"-Hinweis
+in PR-Beschreibungen ein; hier nicht. Und `git config user.name` entscheidet es
+nicht: Eine Sitzung, die über die GitHub-App arbeitet, bekommt ihre Identität
+aus dem Installationstoken.
+
+**Rückwirkend wird nichts umgeschrieben.** Am 2026-09-12 gemessen: 16 der
+letzten 30 Commits tragen `Claude <noreply@anthropic.com>` im Autorenfeld, 27
+der letzten 50 einen Trailer. Das bleibt stehen — die Historie ist das
+Projektgedächtnis, und ein Rewrite von `main` träfe jeden Klon.
+
+### §6 Sprache
+
+Zwei Sprachen, und die Trennung läuft nicht nach Geschmack, sondern danach,
+**wer es liest**: Nutzer deutsch, wer am Code arbeitet englisch. Das ist nicht
+neu entschieden, sondern der Stand, den dieser Fork sich schon gegeben hat —
+am 2026-09-12 an den Dateien selbst nachgesehen:
+
+| Deutsch — für Nutzer | Englisch — für die Arbeit am Code |
+|---|---|
+| Chat | Issues, PR-Titel und -Kommentare |
+| Commit-Nachrichten und PR-Beschreibungen | dieser Abschnitt ausgenommen: der Rest dieser Datei, `device/CLAUDE.md`, `controller/CLAUDE.md` |
+| `README.md`, `docs/` | `SETUP.md`, `EM_CONTROLLER_SPEC.md` — Referenz, keine Anleitung |
+| **beide** `CHANGELOG.md` — wer sie liest, entscheidet über ein Update | |
+| dieser Abschnitt | Code, Kommentare, Log-Zeilen |
+| | **jeder PR gegen `wilbowes/EchoMuse`** |
+
+**Die Zeile darüber stand hier bis zum 2026-09-21 andersherum** — sie trennte
+die beiden `CHANGELOG.md` und begründete das damit, dass der eine
+Firmware-Notizen seien. An der Datei nachgesehen stimmte das nicht: seit
+2.38.0-fx.1 ist jeder Eintrag in `device/CHANGELOG.md` deutsch, und das ist
+richtig so, weil beide denselben Leser haben — jemanden, der entscheidet, ob
+er ein Update auf sein eigenes Gerät schiebt. Die alte Begründung nannte, wo
+die Datei erzeugt wird, nicht wer sie liest.
+
+**Rückwirkend bleibt sie gemischt**, englisch bis 2.37.0-fx.1 und deutsch ab
+2.38.0-fx.1, und das bleibt so: ein Changelog ist der Record und wird nicht
+umgeschrieben. Das ist genau der Zustand, den der Absatz unten „schlechter als
+eine Datei in der falschen Sprache" nennt — hier ist es der Preis dafür, dass
+der Record steht, und nicht das Ergebnis einer halben Übersetzung.
+
+**Wo der Bestand schon eine Sprache hat, gewinnt der Bestand.** Die offenen
+Issues sind englisch; eine deutsche Hälfte dazu macht die Liste unsuchbar, und
+Suchbarkeit ist der einzige Grund, warum eine Sprache pro Feld überhaupt eine
+Regel ist. Dieselbe Überlegung hält die beiden `CHANGELOG.md` auseinander,
+obwohl sie gleich heißen — der eine wird von jemandem gelesen, der ein Update
+erwägt, der andere von jemandem, der Firmware baut.
+
+**Eine Datei wird nicht nebenbei übersetzt.** Eine halb übersetzte Datei ist
+schlechter als eine in der falschen Sprache, weil sie sich beim Suchen wie zwei
+Dateien verhält. Wer umstellt, stellt die ganze Datei um und sagt es im
+Commit.
+
+- Umlaute richtig schreiben, keine Ersatzschreibweisen (`ae`, `oe`, `ss`).
+- **Bei Unsicherheit lieber fragen als raten** — aber erst alles erledigen, was
+  von der Antwort nicht abhängt.
+
+### §7 Umgebung: Windows
+
+Der Arbeitsplatz ist `O:\Claude-Projekte\Revoice` unter Windows; gebaut und
+gefahren wird auf Linux (Compiler-Image, CI, Controller-Container).
+
+**Zeilenenden regelt `.gitattributes`, keine `core.autocrlf`-Sonderlocke** —
+sonst entstehen Commits, die nur Zeilenenden umstellen. Der Fall, der hier
+wehtut, ist aber der andere und war am 2026-09-12 messbar da: Ohne
+`.gitattributes` und mit `core.autocrlf=true` sagte `git ls-files --eol`
+`i/lf w/crlf` für **jedes** Skript, also auch für
+`controller/device_payloads/revoice-debloat.sh`. Im Arbeitsbaum begann es mit
+`#!/system/bin/sh` plus CR — ein Interpreter, den kein Gerät hat.
+
+Produktiv trug das nichts aus, weil der Controller die Payloads aus dem auf
+Linux gebauten Image liest. Es trägt aus, sobald eine Sitzung eine Datei aus
+**diesem** Arbeitsbaum aufs Gerät schiebt oder byteweise vergleicht — und der
+Fehler meldet sich als „not found" für eine Datei, die dasteht.
+
+**Die allgemeine Form: Eine Datei, die auf dem Gerät oder im Container gelesen
+wird, darf keine Zeilenenden dieses Rechners tragen.** `.gitattributes` hält
+das seit dem 2026-09-12 für Skripte, Payloads und `emos/`.
+
+### §8 Regeln schreiben und wo was hingehört
+
+- **`JOURNAL.md`** und beide `CHANGELOG.md` sind der Record und werden nicht
+  rückwirkend umgeschrieben.
+- **Issues**: alles Offene, alles, was jemand tun soll. **Keine zweite Liste in
+  einer Datei daneben** — zwei Fassungen sind zwei Wahrheiten, und die zweite
+  wird falsch, ohne dass etwas rot wird.
+- **Commit-Rumpf und PR-Beschreibung**: Problem, Lösung, Verifikation. Lieber
+  ausführlich; das ist die Projekthistorie.
+- **Code-Kommentare: nur das Warum.** Kein Nacherzählen von Vorfällen und keine
+  Daten — die stehen in der Commit-Historie, und ein Verweis dorthin veraltet
+  nicht.
+- **Ein Verweis auf eine Ansicht, ein Label oder einen Filter ist eine
+  Behauptung über einen Zustand außerhalb dieses Repos, und die veraltet
+  still** — anders als Code, den ein Test hält. Wer sich darauf verlässt, sieht
+  einmal nach, ob es das noch gibt und noch alles zeigt.
+
+**Eine Regel muss den allgemeinen Fall nennen, nicht den, an dem sie gefunden
+wurde.** Wer hier etwas einträgt, schreibt die **Bedingung** hin, unter der sie
+gilt („jede Stelle, an der die Shell ersetzt"), und den Fund nur als Beispiel.
+Ein Beispiel ist schnell dazugeschrieben; eine zu enge Regel wird gelesen und
+greift trotzdem nicht, weil der eigene Fall nicht wie der beschriebene aussieht.
+
+**Und dieser Abschnitt selbst ist das, was ein Sync am leisesten löscht.** Am
+2026-12-29 hat der Merge von 391 Upstream-Commits §1–§8 und „Releasing on this
+fork" aus dieser Datei entfernt — 570 Zeilen, in einer Konfliktauflösung, ohne
+dass irgendetwas rot wurde. Vier Tage lang galten die Regeln nur noch, soweit
+jemand sie auswendig kannte. Gefunden wurde es nicht an einer fehlenden Regel,
+sondern an zwei Verweisen, die ins Leere zeigten: „settled by §6 above" und
+„§1–§8 above" standen weiter im englischen Teil, der mit Upstream merged.
+
+Daraus zwei Dinge, und das zweite ist die allgemeine Form:
+
+- **Ein Verweis über die Sprachgrenze hinweg ist der einzige Faden, an dem
+  dieser Abschnitt hängt.** Er wird nicht entfernt, um „sauberer" zu sein — er
+  ist der Alarm. `controller/tests/test_claude_md_fork_rules.py` hält beides:
+  dass es die acht Überschriften gibt, und dass jeder `§N`-Verweis irgendwo in
+  der Datei ankommt.
+- **Eine Datei, die mit Upstream merged und Entscheidungen dieses Forks
+  enthält, braucht einen Test, der die Entscheidung nennt** — nicht ihren
+  Wortlaut, sondern dass sie noch dasteht. Dasselbe Muster wie bei
+  `tests/test_pki_names.py`: eine Kopplung, die niemand angeheftet hatte.
+
 ## What this is
 
 EchoMuse repurposes Amazon Echo Dot Gen 2 (FireOS 5 / Android 5.1, codename "biscuit") as an open-source voice assistant satellite:
@@ -334,7 +704,8 @@ first line of the notes, because the number no longer shows one. **Once
 a part ships a 2027 number, never cut a lower one for it**: no Echo or
 controller on the new number would be offered it. The forge keeps
 its own numbers. The workflows refuse a misshapen tag
-(`tests/test_release_tags.py`).
+(`controller/tests/test_release_tag_guard.py` here; upstream's
+`tests/test_release_tags.py` is not in this tree).
 
 **That is upstream's scheme, and this fork has not adopted it** (2026-12-30).
 Fork tags carry `-fx.N` and are on 2.x — `controller-v2.80.0-fx.1`,
@@ -390,6 +761,142 @@ green on the merge commit → tag. If the tag raced the build,
 `controller/` nor `controller-ea/` needs a `workflow_dispatch` build first.
 
 Version resolution: `controller/version.py` (`EM_CONTROLLER_VERSION` → `git describe --match 'controller-v*'` → `dev`); pass the build arg on a local build.
+
+### Releasing on this fork: the credential cannot write a tag
+
+**Check `git ls-remote --tags https://github.com/wilbowes/EchoMuse` before
+choosing a number.** This repository's own tag list is as stale as the last
+sync, and the first pass at fork numbering picked `controller-v2.22.0` and
+`v2.14.0` — both of which already existed upstream. `version.parse` ignores
+the `-fx.N` suffix, so `2.23.0-fx.1` compares equal to `2.23.0` and the
+dashboard's own comparisons are unaffected.
+
+**A session's credential may only CREATE and FAST-FORWARD branches.** Every
+other write to a ref is refused by GitHub with `403` on `git-receive-pack`,
+and the rule is about the KIND of write rather than about tags — which is how
+it was written down here at first, from the one case that had been hit.
+Measured 2026-09-12 on both forms:
+
+| write | result |
+|---|---|
+| `git push -u origin <branch>` (create, fast-forward) | works |
+| `git push origin refs/tags/*` (annotated or lightweight) | 403 |
+| `git push origin --delete <merged branch>` | 403 |
+
+The egress proxy records no denial, this repository has no tag ruleset, no tag
+protection rule and no branch protection (all checked), and no tool here
+creates a tag ref — so it is a property of that credential.
+
+**Git does not report the 403**, which is why the deletion case looked like a
+network fault for two attempts: `git push --delete` prints `send-pack:
+unexpected disconnect while reading sideband packet` and then `Everything
+up-to-date`, the second of which reads as success. `GIT_CURL_VERBOSE=1` is
+what shows the `HTTP/1.1 403 Forbidden` on the `POST .../git-receive-pack`.
+Reach for it before concluding a push failed on the network.
+
+**`.github/workflows/cut-release.yml` is the way round it**, and it creates
+only the TAG: `release.yml`, `emos-release.yml` and `controller-release.yml`
+still fire on the tag push exactly as they always have, so the path that
+publishes a release is the one that has been publishing them rather than a
+second copy that can drift. The tag it makes is **annotated**, built from the
+`## <version>` section of `controller/CHANGELOG.md` or `device/CHANGELOG.md` —
+so the notes exist before the release does, and a controller release keeps the
+annotation its update notice reads. **A `## ` line inside a changelog is a
+version heading and nothing else**; headings within an entry are `###` or
+deeper. The first extractor ended a section at the next `## ` of any kind and
+truncated v2.15.0-fx.1's notes at their own `## What's new` — a release body
+two thirds shorter than the file it came from, with nothing failing, and a tag
+annotation cannot be corrected afterwards.
+`tests/test_changelog_headings.py` pins the convention and the extractor now
+stops only at `## <digit>`; both, because either alone leaves the failure
+silent. Every check that can fail (version shape, tag already exists, add-on
+pin agrees, changelog section present) runs **before** anything is created,
+because a tag cannot be moved once a workflow has acted on it.
+
+**It needs `RELEASE_PAT`, and `GITHUB_TOKEN` cannot be substituted**: a ref
+created with `GITHUB_TOKEN` does not start another workflow run, so the tag
+would appear and the release workflow would never fire — a version tagged with
+nothing published for it. A fine-grained PAT scoped to this repository with
+Contents: read and write, and nothing else.
+
+**Cutting a release does not need a human at the keyboard.** `cut-release.yml`
+is `workflow_dispatch`, and a dispatch can be sent from a session through the
+GitHub API (`workflow_id: cut-release.yml`, inputs `kind`/`version`/`ref`; the
+`ref` must be a branch name or a full 40-character SHA) — which is the whole
+of what could not be done directly, since the block is on pushing
+`refs/tags/*` and nothing else. Do not go on handing someone a list of buttons
+to click.
+
+**A tag a guard refused is recovered with a NEW version number, and `gh run
+rerun` is not it** — this paragraph said it was, and the rerun was tried and
+failed identically. A tag-triggered workflow runs the file **at the tag's own
+commit**, and a rerun replays that same file; the tag necessarily predates the
+fix, so the fixed guard is never the one that runs. That is the opposite of
+the `Controller Build (main)` race above, where a rerun IS the recovery
+because nothing about the run was wrong. So a refused tag stays refused for
+ever: renumber (`2.63.0-fx.1` → `2.63.1-fx.1`), move the changelog heading,
+and say in the entry why the number is missing — an entry for a version that
+was never published is worse than a gap, because the gap is what somebody
+notices.
+
+**The pin bump belongs in its own release PR, and merging it early breaks
+every installed add-on until the tag is cut.** Supervisor reads
+`controller/config.yaml`'s `version:` off the DEFAULT BRANCH and pulls
+`image:version` directly, so the pin is live the instant it merges — while the
+image cannot exist yet, because `controller-release.yml` re-tags what
+`controller-build.yml` built FROM main. The commit necessarily comes first;
+the only question is how long the gap lasts. Folding the bump into a feature
+PR stretches it to however long passes before somebody remembers to cut, and
+what a user sees for the whole of that window is
+
+```
+Error updating Revoice: An unknown error occurred with app
+46aaf331_controller. Check Supervisor logs for details
+```
+
+which names nothing and points nowhere. Measured 2026-09-09, overnight, on
+2.26.0-fx.1: CI green, code correct, the only symptom inside somebody's Home
+Assistant. `controller-release.yml` already refuses a tag that disagrees with
+the pin, but that guard faces the other way — it protects the release from a
+stale pin, not users from a pin with no release. So: bump the pin in a
+`release/controller-X.Y.Z` PR of its own, and cut the tag as soon as
+`Controller Build (main)` goes green on the merge.
+
+`.github/workflows/addon-pin.yml` is the backstop, hourly rather than on
+push: a few minutes of disagreement is structural and correct, so a
+push-triggered check would go red on every legitimate release and teach
+everyone to ignore it. An hour later is not a release in progress, it is a
+release somebody forgot. It HEADs the manifest — the exact question Supervisor
+asks — and its failure names the dispatch to run. EA is a warning rather than
+a failure there, because no `-ea` image has ever been published on this fork
+and a check red about an old thing cannot report a new one.
+
+**Without that secret, a release is cut by hand** through Releases → Draft a
+new release → Create new tag on publish, which produces a **lightweight** tag.
+That loses the annotation, so `controller/CHANGELOG.md` carries the notes and
+the dashboard's controller-update notice shows the version with an empty
+changelog. For **firmware** the release object then exists before `release.yml`
+runs, so the workflow overwrites the body with the tag's contents (for a
+lightweight tag: the commit message) — publish with an empty body, let the
+`server` asset attach, then edit. And leave **Set as a pre-release unchecked**:
+`em_api._fetch_latest_release` skips prereleases, so a ticked box is a release
+the OTA poller cannot see.
+
+`controller/docker-compose.yml` is the local dev/GPU build (`GPU=1` build arg
+swaps in onnxruntime-gpu); `controller/docker-compose.deploy.yml` is the
+user-facing compose that pulls the published image.
+
+`device/tools/` contains standalone diagnostics (`capture_mics`, `bf_capture` +
+analysis scripts) for mapping the 9-channel mic array; they build inside the
+same compiler image. **`mdnsprobe` and `igmpprobe` are the exceptions and link
+no libc at all** — raw ARM syscalls, a couple of KB each — because they have to
+reach a device as base64 through the shell plane rather than over a cable, and
+because linking nothing removes the bionic question instead of answering it.
+`igmpprobe` is also the one that CHANGES something — it sends a multicast
+membership report by hand — and it earned its place by DISPROVING the theory
+it was built for: the reports do not repair a device whose own address filter
+has dropped the group (`device/CLAUDE.md` → "The interface stops accepting
+the group").
 
 ## Architecture
 

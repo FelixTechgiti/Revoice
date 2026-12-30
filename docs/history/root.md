@@ -2,6 +2,55 @@
 
 The why behind the root `CLAUDE.md`'s rules — incidents, worked examples, measurements and dated decisions, moved here verbatim on 2026-10-28. Each heading matches a heading in `CLAUDE.md`; read the section when changing that area or the rule.
 
+## Arbeitsregeln für diesen Fork
+
+**The 2026-12-29 upstream sync deleted the whole section, and nothing went
+red for four days.** Merging 391 upstream commits (PR #412) resolved the
+conflict in the root `CLAUDE.md` by taking upstream's file: sections 1 to 8
+and "Releasing on this fork" went with it, 570 lines of this fork's own
+rules — authorship, the two languages, the backtick rule, what "done" means,
+the git rules, and the only documented way to cut a tag here. Measured
+2026-12-30 by comparing the merge commit against its first parent: 8 section
+headings before, 0 after, with upstream's side carrying 0.
+
+**What found it was a dangling cross-reference, not a missing rule.** Two
+sentences in the English half — "settled by section 6 above" and "sections 1
+to 8 above (section 5: author is Felix Walser, in every field)" — survived
+the merge because they are upstream's own prose about this fork. They point
+at headings that were no longer in the file, and that mismatch is mechanical
+enough to test. Nobody noticed the rules were gone; somebody noticed a
+pointer went nowhere.
+
+Both blocks are restored, with two changes rather than a straight revert:
+
+- **PR #155's corrections to section 4 are folded in**, because its branch
+  predates the sync by three months and cannot be rebased onto anything. They
+  are two narrowings of rules that had been written one case too wide:
+  whether `git fetch origin <sha>` reaches an unreferenced commit depends on
+  the credential (it works with this workstation's `gh` login, measured
+  2026-09-12 and again 2026-09-13 against `c2e8d4a`), and `git branch -r
+  --merged` never lists a branch that was merged by squash, so "is the
+  content in `main`" is the question and `--merged` is not the answer to it.
+- **The release section drops its `-fx.N` naming paragraph and its tag-guard
+  paragraph**, which the "Versioning / releases" section above now carries in
+  its own words (2026-12-30). What is restored is what nothing else says: the
+  403 on `refs/tags/*`, that git does not report it, `cut-release.yml` and
+  `RELEASE_PAT`, the changelog extractor's `## <digit>` rule, and why an
+  add-on pin bump belongs in a release PR of its own.
+
+`controller/tests/test_claude_md_fork_rules.py` is the guard, and it is
+written against the tell rather than against the text: the eight headings
+exist, and every section reference anywhere in the file lands on one of them.
+Pinning wording would fail on every legitimate edit and be deleted; pinning
+the thread fails exactly when the thread is cut. Shown failing against the
+shipped file (3 of 4).
+
+This is the fourth deliberate fork decision that same sync reversed in
+silence — after the ingress environment variable (#422), the fleet view and
+`em_updates` (#433), and the mute ring (#436). The three before it were found
+by a user looking at a screen. This one could not be: a rule nobody is
+applying produces no symptom at all.
+
 ## What this is
 
 EchoMuse repurposes Amazon Echo Dot Gen 2 (FireOS 5 / Android 5.1, codename "biscuit") as an open-source voice assistant satellite. Two components:
