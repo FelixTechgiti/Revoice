@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.84.0-fx.1
+
+### Der Weckton eines Timers lässt sich austauschen
+
+**Config → Timer → Alarmton.** Eine eigene Audiodatei hochladen (FLAC, WAV,
+MP3, OGG, Opus, M4A, AAC), im Browser anhören, und pro Flotte oder pro Echo
+auswählen. Der mitgelieferte Klang von Home Assistant Voice PE bleibt die
+Voreinstellung.
+
+Die Datei wird beim Hochladen einmal nach 48 kHz mono umgewandelt, damit der
+Klingelpfad sie ohne Umrechnung liest. Zwischen 0,2 und 10 Sekunden: Kürzer
+ist ein Klicken, das bis zu 15 Minuten lang alle 0,6 Sekunden wiederholt
+wird, länger verschluckt die Pause zwischen den Tönen.
+
+**Eine gelöschte Datei fällt auf den mitgelieferten Klang zurück**, statt
+stumm zu klingeln — und die Oberfläche sagt dann, dass sie weg ist. Löschen
+wird abgelehnt, solange die Flotte oder ein Gerät den Klang noch nutzt.
+
+Der zweite gewünschte Weg — eine Datei direkt aus Home Assistant wählen —
+kommt getrennt. Er legt einen Netzabruf auf den Klingelpfad und braucht
+einen eigenen Zwischenspeicher.
+
+### Kleinigkeiten
+
+- Die Abschnittsnummern in der Konfiguration laufen wieder von 01 bis 09;
+  zwei Abschnitte trugen beide die 07.
+
 ## 2.83.0-fx.1
 
 ### Der Einrichtungsassistent spricht Deutsch
