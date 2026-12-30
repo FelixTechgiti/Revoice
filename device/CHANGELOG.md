@@ -12,6 +12,34 @@ Newest first. Written for the person deciding whether to push this to a
 device they rely on, so it says what changed, what to expect, and what is
 required of them.
 
+## 2.74.0-fx.1
+
+### Die Stummschaltung reitet auf der Anmeldung mit
+
+**Ein stumm geschaltetes Echo las sich auf dem Controller nach jedem
+Neuverbinden als nicht stumm.** Mikrofon tatsächlich tot, rote Tasten-LED,
+Schalter in Home Assistant auf aus. Ausgelöst von jedem Controller-Neustart,
+jedem Add-on-Update und jedem Verbindungsabriss.
+
+Mute erreichte den Controller bisher nur als Änderung, und eine Änderung ist
+für einen Controller unsichtbar, der bei ihr nicht dabei war. Die
+Anmeldenachricht trägt den Zustand jetzt mit.
+
+Am Gerät ändert sich sonst nichts: Die Stummschaltung bleibt Sache des
+Geräts, bleibt über einen Neustart erhalten, und sie lässt sich weiterhin
+**nicht** über das Netz aufheben. Das neue Feld wird nur gelesen; es gibt
+keinen Weg, von außen stumm zu schalten oder stumm zu lassen, den es vorher
+nicht gab.
+
+**Braucht Controller 2.83.0-fx.1 oder neuer**, um gelesen zu werden. Ältere
+Controller ignorieren das Feld, und dann bleibt alles, wie es war.
+
+### Nichts weiter
+
+Keine Änderung an Audio, Wakeword, LEDs, WLAN oder den Endpunkten. Wer die
+Stummschaltung nicht aus Home Assistant bedient, kann dieses Update
+auslassen.
+
 ## 2.73.0-fx.1
 
 ### Der Ring gehört wieder dir, auch wenn das Mikrofon aus ist
