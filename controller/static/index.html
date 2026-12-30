@@ -81,14 +81,38 @@
       .frame { padding: 28px 20px; }
     }
 
-    /* The mark, as the wordmark rather than a picture of the hardware. The
-       ring is the "o"; see controller/static/favicon.svg for why. */
-    .brand {
-      display: inline-flex; align-items: baseline; gap: 1px;
-      font-size: 26px; font-weight: 600; letter-spacing: -0.04em;
-      line-height: 1; color: var(--text); margin-bottom: 28px;
+    /* The mark is the hardware, drawn, with the ring breathing. It replaced
+       a wordmark whose "o" was the ring (.brand, gone with the sync of
+       2026-12-29) — and that swap took the markup and left the stylesheet,
+       so the page shipped a 180px drawing with no rules, an unstyled h1,
+       and the wordmark's orphaned second half reading "ice" beside it. */
+    .dot-wrap {
+      width: 180px;
+      height: 180px;
+      margin: 0 auto 32px;
     }
-    .brand svg { display: inline-block; vertical-align: baseline; }
+    .dot-wrap svg { display: block; }
+    .led-ring { animation: ledpulse 1.8s ease-in-out infinite; }
+    @keyframes ledpulse {
+      0%, 100% { opacity: 0.4; }
+      50%      { opacity: 1;   }
+    }
+
+    .title {
+      font-size: 28px;
+      font-weight: 600;
+      color: var(--text);
+      letter-spacing: -0.02em;
+      margin-bottom: 6px;
+    }
+    .subtitle {
+      font-family: 'DM Mono', monospace;
+      font-size: 10px;
+      color: var(--muted);
+      letter-spacing: 0.15em;
+      text-transform: uppercase;
+      margin-bottom: 32px;
+    }
 
     .langrow { display: flex; justify-content: flex-end; margin: -14px 0 18px; }
     .lang {
@@ -385,7 +409,6 @@
           fill="rgba(255,255,255,0.045)"
           transform="rotate(-25 80 70)"/>
       </svg>
-      <span>ice</span>
     </div>
 
     <h1 class="title">Revoice</h1>

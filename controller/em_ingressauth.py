@@ -38,7 +38,26 @@ from typing import NamedTuple, Optional
 # deployment (docker-compose, bare python), which keeps serving the
 # dashboard directly exactly as before. decide() takes it as an argument,
 # so it stays a pure function of its inputs.
-INGRESS_ONLY = os.environ.get("ECHOMUSE_HOME_ASSISTANT_INGRESS") == "true"
+#
+# BOTH names are read, and the second one is the whole reason this comment
+# exists. The add-on sets REVOICE_HOME_ASSISTANT_INGRESS; ECHOMUSE_… is
+# upstream's spelling, and it arrived here when upstream's #924 moved this
+# flag out of em_api, in the sync of 2026-12-29. The move was right and the
+# name came with it, so the add-on set one name and the code read the other:
+# INGRESS_ONLY was false on every add-on install, every ingress login was
+# refused, and the dashboard fell back to asking for a username and a
+# password that no add-on user has ever had. Reported from a running fleet
+# on 2026-12-30, on 2.80.0-fx.1.
+#
+# A constant that both halves compare against is never renamed, only added
+# to (root CLAUDE.md, and the TLS SAN that bricked a device the same way).
+# Reading both also keeps a standalone container working that somebody
+# still starts with the old name.
+INGRESS_ENV_NAMES = (
+    "REVOICE_HOME_ASSISTANT_INGRESS",
+    "ECHOMUSE_HOME_ASSISTANT_INGRESS",
+)
+INGRESS_ONLY = any(os.environ.get(n) == "true" for n in INGRESS_ENV_NAMES)
 
 # Supervisor's gateway address. Every ingress request is proxied from here.
 INGRESS_GATEWAY_IP = "172.30.32.2"
