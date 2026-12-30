@@ -436,6 +436,11 @@ def test_an_idle_echo_plays_the_shipped_sound_for_an_empty_choice(monkeypatch):
     preview that one — it has no store entry to fetch — which makes the Echo
     the only way to hear the default at all.
     """
+    # This one decodes the real file, so it needs the real ffmpeg. CI has
+    # none, and a missing binary reaches the handler as an ordinary refusal
+    # rather than an error — the same shape that made the upload tests above
+    # need this guard, one release later and one function along.
+    _ffmpeg_or_skip()
     status, body, played = _preview(monkeypatch, _FakeEcho(), {"sound": ""})
     assert status == 200, body
     assert body["file"] == os.path.basename(em_timers.ALARM_SOUND_FILE)
@@ -500,10 +505,15 @@ def test_the_decoder_reports_why_rather_than_substituting(tmp_path):
     pcm, why = asyncio.run(em_alarm.decode_sound(str(tmp_path / "nope.flac")))
     assert pcm == b"" and why == "the file is not there"
 
+    # Separately, because without ffmpeg every answer below is "ffmpeg is
+    # not available" — which is true, is not what this is asking, and would
+    # pass whatever the decoder did with the bytes.
+    _ffmpeg_or_skip()
     junk = tmp_path / "junk.flac"
     junk.write_bytes(b"this is not audio" * 64)
     pcm, why = asyncio.run(em_alarm.decode_sound(str(junk)))
     assert pcm == b"" and why, "a file that will not decode needs a reason"
+    assert "ffmpeg is not available" not in why
 
 
 def test_the_ring_path_still_falls_back_where_the_preview_does_not(
