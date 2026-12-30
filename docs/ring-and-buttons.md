@@ -15,7 +15,7 @@ shows which way the light is moving.
 **If your Echo's colours have been changed,** go by the pattern. Only the green
 ones change.
 
-| The ring shows | It means | What to do |
+| What you see | It means | What to do |
 |---|---|---|
 | Nothing | Ready and waiting, or not plugged in | Nothing |
 | Solid green | [Listening](#green-its-listening-or-answering) | Speak |
@@ -25,7 +25,7 @@ ones change.
 | Several quick green blinks | [Something went wrong](#how-it-finishes) | Try once more |
 | All green for a second, then dark | [Finished, with nothing to say](#how-it-finishes) | Nothing |
 | Two orange pulses, then dark | [Home Assistant isn't connected](#how-it-finishes) | Wait a few minutes |
-| Solid red, all the way round | [Muted](#red-its-muted) | Press the mute button |
+| The mic button glows red | [Muted](#red-its-muted) | Press the mute button |
 | Part of the ring in blue-green | [Volume level](#blue-green-the-volume) | Nothing |
 | Fast yellow-orange pulse, and an alarm | [A timer is ringing](#an-alarm-and-a-fast-pulse-a-timer) | Tap the action button |
 | Slow orange pulse that doesn't stop | [Can't connect](#slow-orange-it-cant-connect) | Wait ten minutes |
@@ -72,8 +72,14 @@ each one.
 
 ## Red: it's muted
 
-A solid red ring means the microphones are off, so nobody is being heard or
-recorded. Press the [mute button](#mute-the-microphones) to turn them back on.
+A red glow in the **mic button itself** means the microphones are off, so
+nobody is being heard or recorded. Press the
+[mute button](#mute-the-microphones) to turn them back on.
+
+The ring stays free while muted, and that is on purpose: it belongs to Home
+Assistant and to whatever else you have it showing. The cost is that a glance
+at the ring no longer tells you the mic is off — the button does, and it is
+the one light nothing else can paint over.
 
 Even when it isn't muted, the Echo keeps what it hears to itself until you say
 the wake word, unless someone has changed that setting.
@@ -96,8 +102,8 @@ setting.
 A timer has finished. Tap the action button, or say "Hey Jarvis, stop".
 [Stop a ringing timer](talking.md#stop-a-ringing-timer) has the other ways.
 
-A muted Echo still sounds the alarm, but its ring stays red. The action button
-still stops it.
+A muted Echo still sounds the alarm and still shows the timer on its ring;
+the mic button stays red underneath. The action button still stops it.
 
 ## Slow orange: it can't connect
 
@@ -262,8 +268,8 @@ Press once to mute the microphones, and again to unmute them.
 
 Press the mute button.
 
-**You should see** the ring turn solid red. On an Echo Dot, the mute button
-lights up as well.
+**You should see** the mic button glow red. The ring is not used for this
+and carries on showing whatever it was showing.
 
 While the Echo is muted:
 
@@ -283,8 +289,11 @@ it.
 The mute control on the Echo's media player in Home Assistant is different: it
 silences the speaker and leaves the microphones on.
 
-On an Echo that still runs FireOS, the light in the mute button can go out while
-the Echo is muted. Go by the ring: if it's solid red, the Echo is muted.
+On an Echo that still runs FireOS 6, the mute light belongs to Amazon's own
+driver, which forgets the state across a restart. The Echo checks it after
+every press and at start-up and settles any disagreement as muted, so the
+light and the microphones agree. If you are ever unsure, say the wake word: a
+muted Echo doesn't react.
 
 To stop an Echo listening at certain hours, see
 [Quiet hours](fixing-problems.md#quiet-hours-stop-an-echo-listening-overnight).
@@ -301,8 +310,8 @@ round while the Echo is idle. It's off unless an admin turns it on:
 To change only one Echo, use the same section on that Echo's own **Config** tab.
 [Scope](device-card.md#scope-fleet-or-device) explains how.
 
-You can still tell when the Echo is muted, because the whole ring turns bright
-red and doesn't move.
+You can still tell when the Echo is muted, because the mic button glows red
+whatever the ring is doing.
 
 ## Where next
 

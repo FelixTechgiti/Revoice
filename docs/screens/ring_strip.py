@@ -54,7 +54,9 @@ PATTERNS = [
     ("Listening", "solid green", leds(GREEN), ""),
     ("Working on it", "a light running round", leds(OFF, _7=GREEN, _6=dim(GREEN, 0.35)), "turn"),
     ("Speaking", "moves with the voice", leds(GREEN), "pulse"),
-    ("Muted", "solid red", leds(RED), ""),
+    # The ring is NOT the mute indicator: the mic-off button's own LED is, and
+    # the ring is left free for everything else (device/internal/server/mute.go).
+    ("Muted", "the mic button glows", leds(OFF), "", "mute"),
     # Fills from the ring driver's LED 0, the second one clockwise from the bottom on a Dot 2nd gen.
     ("Volume", "part of the ring", [CYAN if 1 <= k <= 6 else OFF for k in range(12)], ""),
     ("Timer", "fast pulse, with an alarm", leds(TIMER), "pulse"),
@@ -69,8 +71,13 @@ PATTERNS = [
 ]
 
 
-def echo(colours, motion=""):
-    """An Echo from above in a 200 by 200 box."""
+def echo(colours, motion="", lit=""):
+    """An Echo from above in a 200 by 200 box.
+
+    `lit` names a BUTTON whose own LED is on — the mic-off button is the mute
+    indicator on this firmware, and the ring stays free (device/CLAUDE.md,
+    "LED priority system").
+    """
     def p(a, r):
         return f"{100 + r * math.sin(math.radians(a)):.1f} {100 - r * math.cos(math.radians(a)):.1f}"
     out = ['<circle cx="100" cy="100" r="98" fill="#0d0d0d"/><circle cx="100" cy="100" r="96" fill="url(#s)"/>'
@@ -80,8 +87,13 @@ def echo(colours, motion=""):
         out.append(f'<path d="M{p(a - 11.5, 83.5)}A83.5 83.5 0 0 1 {p(a + 11.5, 83.5)}" '
                    f'fill="none" stroke="rgb{c}" stroke-width="10"/>')
     out.append('<circle cx="100" cy="100" r="76" fill="url(#i)"/>')
-    for x, y, g in BUTTONS.values():
-        out.append(f'<g transform="translate({x} {y})"><circle r="12.5" fill="#3a3a3a" stroke="#4a4a4a"/>{g}</g>')
+    for key, (x, y, g) in BUTTONS.items():
+        on = key == lit
+        face = "#b00000" if on else "#3a3a3a"
+        edge = "#ff3b30" if on else "#4a4a4a"
+        glow = ('<circle r="18" fill="#ff3b30" opacity="0.28"/>' if on else "")
+        out.append(f'<g transform="translate({x} {y})">{glow}'
+                   f'<circle r="12.5" fill="{face}" stroke="{edge}"/>{g}</g>')
     if motion == "turn":
         out.append('<path d="M84 92A18 18 0 1 1 86 111" fill="none" stroke="#fff" stroke-width="3.5"/>'
                    '<path d="M79 105l5 12l9 -8z" fill="#fff"/>')
@@ -106,9 +118,10 @@ def write(name, w, h, body, anchor="middle"):
 def main():
     cols, w, h, size = 4, 225, 212, 136
     body = []
-    for n, (name, how, colours, motion) in enumerate(PATTERNS):
+    for n, (name, how, colours, motion, *rest) in enumerate(PATTERNS):
+        lit = rest[0] if rest else ""
         cx, top = n % cols * w + w // 2, n // cols * h + 16
-        body.append(f'<g transform="translate({cx - size // 2} {top}) scale({size / 200})">{echo(colours, motion)}</g>'
+        body.append(f'<g transform="translate({cx - size // 2} {top}) scale({size / 200})">{echo(colours, motion, lit)}</g>'
                     f'<text x="{cx}" y="{top + size + 23}" font-size="17" font-weight="700" fill="#14201d">{name}</text>'
                     f'<text x="{cx}" y="{top + size + 43}" font-size="14.5" fill="#4b5a56">{how}</text>')
     write("patterns.svg", cols * w, math.ceil(len(PATTERNS) / cols) * h + 8, "".join(body))

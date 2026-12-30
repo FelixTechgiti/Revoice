@@ -1,42 +1,48 @@
 package server
 
 import (
+	"os"
+	"strings"
 	"testing"
-
-	"github.com/wilbowes/EchoMuse/pkg/led"
 )
 
-// A muted device that lost its controller sat there showing the red mute
-// ring — which does not merely say less than the orange link pulse, it says
-// something false: red means "muted and working". Reported by Wil,
-// 2026-09-02.
+// The volume arc is the only thing that holds the ring back.
 //
-// The reapply half was always present: OnConnected calls RestoreMuteRing
-// with the comment "orange pulse overwrote the red ring — restore it". The
-// pulse never overwrote it, because the paint suppression could not tell a
-// controller frame from the device's own link pulse.
+// Upstream suppresses every paint while muted, and then needs a `linkDown`
+// term to let its own link pulse through that suppression — a rule with two
+// halves that exist only because of each other. Mute does not paint the
+// ring here (mute.go), so neither half does: nothing contends with the
+// pulse, and the muted-and-disconnected case that used to show red instead
+// of orange cannot arise.
+//
+// The 2026-12-29 sync restored upstream's three-argument version, shipped it
+// in v2.71.0-fx.1, and this test came with it.
 
-func TestTheLinkPulsePaintsThroughTheMuteRing(t *testing.T) {
+func TestOnlyTheVolumeArcHoldsTheRing(t *testing.T) {
 	cases := []struct {
-		name                          string
-		volumeActive, muted, linkDown bool
-		want                          bool
+		name         string
+		volumeActive bool
+		want         bool
 	}{
-		{"idle and connected", false, false, false, false},
-		{"muted and connected — mute is sovereign", false, true, false, true},
-		{"muted and disconnected — the pulse wins", false, true, true, false},
-		{"unmuted and disconnected", false, false, true, false},
-		// The arc outranks both. It cannot arise while link-down, since the
-		// volume buttons are inert there, but the ordering must not depend
-		// on that being true elsewhere.
-		{"volume arc holds the ring", true, false, false, true},
-		{"volume arc outranks link-down too", true, false, true, true},
+		{"idle", false, false},
+		{"the volume arc holds the ring", true, true},
 	}
 	for _, c := range cases {
-		if got := suppressPaint(c.volumeActive, c.muted, c.linkDown); got != c.want {
-			t.Errorf("%s: suppressPaint(%v,%v,%v) = %v, want %v",
-				c.name, c.volumeActive, c.muted, c.linkDown, got, c.want)
+		if got := suppressPaint(c.volumeActive); got != c.want {
+			t.Errorf("%s: suppressPaint(%v) = %v, want %v",
+				c.name, c.volumeActive, got, c.want)
 		}
+	}
+}
+
+// The guard that has to stay: mute must not come back as a reason to hold a
+// paint. A signature with a `muted` argument is the shape that would bring
+// the red ring with it, so the arity is pinned rather than the behaviour
+// alone — behaviour can be restored by a caller passing false.
+func TestMuteIsNotAnArgumentToSuppressPaint(t *testing.T) {
+	var f func(bool) bool = suppressPaint
+	if f(true) != true || f(false) != false {
+		t.Fatal("suppressPaint must take the volume arc alone")
 	}
 }
 
@@ -58,37 +64,38 @@ func TestLinkDownDefaultsToConnected(t *testing.T) {
 	}
 }
 
-// RestoreMuteRing paints a FULL RED RING, and red on this device means one
-// thing: muted. It was called unconditionally on every reconnect, so an
-// unmuted device pending approval — which reconnects repeatedly — showed a red
-// flash through its pending pulse, over and over, saying something false about
-// a device that was working. Seen on 3611NF's first emOS boot, 2026-09-06.
-//
-// Every other painter of this ring already checks: the startup path in
-// server.go gates on IsMuted(), and volume.go's display-expiry gates on
-// isMuted(). This was the one that did not.
-func TestRestoreMuteRingOnlyPaintsWhenMuted(t *testing.T) {
-	reached := 0
-	// showMuteLEDs calls ledCtrl() first, so counting that call counts
-	// whether the paint was REACHED. Returning nil makes it a no-op after
-	// that, which is what we want — the assertion is about the guard.
-	s := &Server{mute: &muteController{
-		ledCtrl: func() led.Controller { reached++; return nil },
-	}}
+// RestoreMuteRing is gone with the mute ring. It existed to repaint red on
+// every reconnect, and it painted unconditionally until 2026-09-06, which
+// put a red flash through the pending pulse of an unmuted device. There is
+// nothing to restore now: the button LED is a GPIO and no ring paint can
+// touch it.
+func TestNothingRepaintsAMuteRingOnReconnect(t *testing.T) {
+	src := readServerSource(t, "server.go")
+	for _, gone := range []string{"RestoreMuteRing", "showMuteLEDs"} {
+		if strings.Contains(src, gone) {
+			t.Errorf("server.go still references %s — the mute ring is back", gone)
+		}
+	}
+}
 
-	if s.mute.IsMuted() {
-		t.Fatal("a fresh muteController must not report muted")
+// readServerSource reads a file of this package, so a guard can assert what
+// the code does NOT do. Comments are stripped first: the prose above argues
+// about `showMuteLEDs` by name, and a guard that reads the raw file matches
+// its own justification rather than the code obeying it — this tree's
+// recurring source-guard trap.
+func readServerSource(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
 	}
-	s.RestoreMuteRing()
-	if reached != 0 {
-		t.Errorf("unmuted: reached the paint %d times, want 0", reached)
+	var out strings.Builder
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "//") {
+			continue
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
 	}
-
-	s.mute.mu.Lock()
-	s.mute.muted = true
-	s.mute.mu.Unlock()
-	s.RestoreMuteRing()
-	if reached != 1 {
-		t.Errorf("muted: reached the paint %d times, want 1", reached)
-	}
+	return out.String()
 }

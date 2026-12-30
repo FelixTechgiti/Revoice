@@ -2477,8 +2477,18 @@ about two seconds of Apple's own.
   wall-clock estimate.
 - System LEDs beat the direction arc (`ledMode`); suppressed paints still record
   `baseLEDs`.
-  - **The ring belongs to the LINK STATE; mute yields to it** (`linkDown`,
-    `suppressPaint`, truth-tabled).
+  - **Mute does NOT paint the ring. The mic-off button's own red LED is the
+    mute indicator** (`setMuteButtonLED`, a GPIO), and the ring stays free
+    for Home Assistant and for everything else. Giving the ring up is a
+    deliberate trade, asked for and made with the cost stated: a glance at
+    the ring no longer tells you the mic is off. The button does, and it is
+    the one indicator nothing can overpaint.
+    **Upstream paints all twelve LEDs red and suppresses every other paint
+    while muted.** The 2026-12-29 sync restored exactly that, shipped it in
+    v2.71.0-fx.1, and deleted the comment explaining the trade; it was
+    reported from a running device the next day. `suppressPaint` therefore
+    takes the volume arc alone — upstream's `linkDown` term exists only to
+    let the link pulse through a suppression this fork does not have.
   - **Action and volume buttons are inert while `linkDown`**, gated in `cmd`,
     not the evdev binding. **MUTE stays live** (hardware; inert would hand back
     a live mic).

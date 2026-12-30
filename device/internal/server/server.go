@@ -160,10 +160,9 @@ func NewServer(buttonController buttons.Controller, microphone mic.Microphone, s
 		}
 
 		// A muted state restored from state.json was applied to the ADC
-		// before the LED hardware was ready — paint the red ring and
-		// button LED now.
+		// before the LED hardware was ready — light the button LED now.
+		// Only the button: the ring is not the mute indicator (mute.go).
 		if server.mute.IsMuted() {
-			server.mute.showMuteLEDs()
 			setMuteButtonLED(true)
 		}
 		// amz_privacy boots unmuted whatever we restored; gpio-privacy may
@@ -324,41 +323,17 @@ func (s *Server) CancelVolumeDisplay() {
 	s.volume.CancelDisplay()
 }
 
-// RestoreMuteRing re-applies the red mute ring IF the device is muted. Called
-// on reconnect to recover the visual state that the orange pulse animation
-// overwrote.
-//
-// The guard is the whole function. Without it this painted a full red ring on
-// every reconnect regardless of mute state — and a device pending approval
-// reconnects repeatedly, so the pending pulse was interrupted by a red flash
-// every time, on a device whose mic was not muted. Seen on 3611NF's first emOS
-// boot, 2026-09-06, and read as a fault indicator, which is exactly what a red
-// ring means to anyone looking at it.
-//
-// Every other painter of this ring already checks: server.go's startup path
-// gates on IsMuted(), and volume.go's display-expiry gates on isMuted(). This
-// was the one that did not.
-func (s *Server) RestoreMuteRing() {
-	if !s.mute.IsMuted() {
-		return
-	}
-	s.mute.showMuteLEDs()
-}
-
 // SetLinkDown records whether the device currently has a controller session.
 // True while disconnected AND while pending approval — both mean the same
 // thing to everything that reads it: there is nothing above this device.
 //
 // It governs two things:
 //
-//   - The RING belongs to the link state. The mute ring is otherwise
-//     device-sovereign and suppresses every other paint, which made a muted
-//     device that lost its controller sit there showing red — a state that
-//     is not merely less useful than the orange pulse, it is wrong, because
-//     red says "muted and working". The pulse now paints through mute.
-//     RestoreMuteRing on reconnect has always expected exactly this ("orange
-//     pulse overwrote the red ring — restore it"); the suppression it was
-//     written against is what stopped the pulse ever painting.
+//   - The RING belongs to the link state, and nothing contends for it any
+//     more: mute stopped painting the ring at all (mute.go), so the orange
+//     pulse has it to itself. This bullet used to argue the point against
+//     the mute ring's own suppression, which is the state upstream ships
+//     and this fork does not.
 //   - The action and volume BUTTONS are inert. Neither can do anything
 //     without a controller — the dot cannot start a turn and volume changes
 //     a level nothing is playing at — so acknowledging them with a ring
@@ -551,7 +526,7 @@ func (s *Server) SetLEDs(leds []led.Led, listeningHint *bool) {
 	}
 	s.listeningLEDs = listeningRing
 	s.baseLEDsMu.Unlock()
-	if s.flashActive() || suppressPaint(s.volume.DisplayActive(), s.mute.IsMuted(), s.LinkDown()) {
+	if s.flashActive() || suppressPaint(s.volume.DisplayActive()) {
 		return
 	}
 	s.paintBaseLEDs()
@@ -570,11 +545,12 @@ func (s *Server) SetLEDs(leds []led.Led, listeningHint *bool) {
 //     not less informative than orange, it is false — it says "muted and
 //     working". The mute BUTTON's own LED keeps reporting the mic, so
 //     nothing about the mute state stops being visible.
-func suppressPaint(volumeActive, muted, linkDown bool) bool {
-	if volumeActive {
-		return true
-	}
-	return muted && !linkDown
+//
+// The volume arc is the only thing that suppresses a paint. Mute used to as
+// well, and `linkDown` existed solely to let the link-down pulse through
+// that suppression — with the mute ring gone, both terms go with it.
+func suppressPaint(volumeActive bool) bool {
+	return volumeActive
 }
 
 // paintBaseLEDs paints the ring from the stored controller state.

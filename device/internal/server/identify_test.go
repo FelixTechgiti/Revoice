@@ -92,22 +92,25 @@ func TestIdentifyHoldsAgainstControllerPaintsButRecordsThem(t *testing.T) {
 	}
 }
 
-func TestIdentifyOverridesTheMuteRing(t *testing.T) {
+// Muting during identify must not paint the ring at all — not red, not
+// anything. Mute is the button's own LED here (mute.go), and identify is the
+// one thing that must stay visible while somebody is looking for which Echo
+// it is. Upstream paints a red ring on mute and this asserted that identify
+// outranked it; the 2026-12-29 sync brought both back.
+func TestMutingDuringIdentifyPaintsNothing(t *testing.T) {
 	ring := &recordingRing{}
 	s := testServer(ring)
-	s.mute.muted = true
 	s.StartIdentify(300 * time.Millisecond)
 	from := len(ring.allFrames())
 
-	s.mute.showMuteLEDs()
-	s.RestoreMuteRing()
+	s.mute.MuteOnly()
 	time.Sleep(120 * time.Millisecond)
 
 	if anyFrame(ring, from, isRed) {
-		t.Fatal("the mute ring painted over identify")
+		t.Fatal("mute painted the ring red during identify")
 	}
 	if !s.mute.IsMuted() {
-		t.Fatal("identify changed the mute state")
+		t.Fatal("MuteOnly did not mute")
 	}
 }
 
@@ -158,7 +161,11 @@ func TestIdentifyHandsTheRingBack(t *testing.T) {
 	}{
 		{"idle goes back to the controller's frame", false, false, false,
 			func(l led.Led) bool { return l.R == 60 && l.G == 10 }},
-		{"muted goes back to the red ring", true, false, false, isRed},
+		// Muted is not a case of its own any more: mute paints no ring, so
+		// a muted device hands the ring back to exactly what an unmuted one
+		// does. Both rows are kept, to pin that it makes no difference.
+		{"muted goes back to the controller's frame too", true, false, false,
+			func(l led.Led) bool { return l.R == 60 && l.G == 10 }},
 		{"muted and link down goes back to the link's frame", true, true, false,
 			func(l led.Led) bool { return l.R == 60 && l.G == 10 }},
 		{"a volume arc still showing is repainted", false, false, true, isCyan},
@@ -186,20 +193,23 @@ func TestIdentifyHandsTheRingBack(t *testing.T) {
 	}
 }
 
-// Unmuting mid-identify clears the ring on a normal device. That clear must be
-// held back and the ring must not come back red afterwards.
-func TestUnmutingDuringIdentifyDoesNotLeaveTheRingRed(t *testing.T) {
+// Unmuting mid-identify touches no ring at all, so what identify hands back
+// is the base state and nothing else. Upstream clears the ring on unmute,
+// which this used to have to hold back.
+func TestUnmutingDuringIdentifyLeavesTheBaseState(t *testing.T) {
 	ring := &recordingRing{}
 	s := testServer(ring)
 	s.mute.muted = true
+	s.SetLEDs(frame(60, 10, 0), nil)
 	s.StartIdentify(60 * time.Millisecond)
 
+	s.mute.mu.Lock()
 	s.mute.muted = false
-	s.mute.clearLEDs()
+	s.mute.mu.Unlock()
 	time.Sleep(200 * time.Millisecond)
 
-	if got := ring.last(); got.R != 0 || got.G != 0 || got.B != 0 {
-		t.Fatalf("ring is not clear after identify: %+v", got)
+	if got := ring.last(); got.R != 60 || got.G != 10 {
+		t.Fatalf("ring after identify is not the base state: %+v", got)
 	}
 }
 
