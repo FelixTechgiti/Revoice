@@ -12,6 +12,32 @@ Newest first. Written for the person deciding whether to push this to a
 device they rely on, so it says what changed, what to expect, and what is
 required of them.
 
+## 2.75.0-fx.1
+
+### Taubheit wird als Rate gemessen, nicht als Stille
+
+Die Prüfung „dieses Gerät hört das Netz nicht" schlug nur bei absoluter
+Stille an. Ein Echo, das noch ein Rinnsal empfängt, galt damit als gesund —
+auch bei 3 % dessen, was ein Rechner im selben Netz sieht, und in diesem
+Zustand ist es für jedes Telefon im Haus unsichtbar.
+
+Am 2026-09-24 gemessen, Vergleichsrechner auf derselben Funkzelle: 235
+Pakete pro Minute beim gesunden Empfänger, 2 beim Echo. Faktor 117, und
+jede Anzeige nannte das Gerät gesund.
+
+Jetzt gibt es drei Ausgänge statt zwei — gehört, ausgehungert, still. Ein
+Rinnsal bekommt einen längeren Blick als Stille, bevor es gemeldet wird.
+
+**Das ändert nur, was im Protokoll steht.** Ein Taubheitsurteil schreibt
+eine Zeile und verkürzt den Prüfabstand; es startet nichts neu und
+unterbricht keine Wiedergabe. Wer keine solche Zeile im Protokoll hatte,
+merkt von diesem Update nichts.
+
+Der Schwellwert von 6 Paketen pro Minute ruht auf einem einzigen gemessenen
+Netz. Falls ein sehr ruhiges Netz eine Warnung bekommt, die es nicht
+verdient: Das ist die erwartete Richtung des Fehlers, und es kostet nichts
+außer der Zeile.
+
 ## 2.74.0-fx.1
 
 ### Die Stummschaltung reitet auf der Anmeldung mit
