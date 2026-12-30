@@ -2028,6 +2028,19 @@ device is managed over the network it protects.
 
 Five things not to unpick:
 
+- **Deafness is a RATE, not absolute silence** (`MinRatePerMin`, 6/min).
+  "About a packet a second" is ~300 a window, and a test built on that number
+  fires only at ZERO — so a device at 3% of the LAN rate read as healthy
+  because its counter was moving. Measured 2026-09-24 against a machine on
+  the same BSSID and channel: 235/min healthy against 2/min on the device, a
+  factor of 117, invisible to every phone on that network. Three outcomes,
+  not two: heard, STARVED, silent. A trickle earns a longer look than silence
+  (`StarvedMisses` 3 against `ProbeMisses` 2), and the episode is dated from
+  the first quiet window of EITHER kind, or an outage that decayed rather
+  than stopped is under-reported. `MinRate` negative restores the old rule
+  for a network this floor is wrong for. One LAN's number, so it is named
+  rather than inlined — and what a wrong value costs is a log line, because
+  of the next bullet.
 - **A counter that goes DOWN is a process restart, never silence**, and the
   Tracker's existing re-baseline covers it — it was written for rule
   re-insertion and the reading is the same.
@@ -2046,7 +2059,17 @@ Five things not to unpick:
   line states the measurement and hands visibility to `em_mdnsscan`, pinned by
   `TestTheDeafLineDoesNotClaimTheDeviceIsInvisible`.
 
-**The repair is gone, and fixing the instrument is what removed it.** Restarting
+**The repair is gone — as a WIRING decision, not as deleted code**, and
+fixing the instrument is what removed it. `Prober.Repair` is an optional
+closure and `cmd/server.go` does not set it, so `Prober.repair` returns at
+its first line; the machinery stays because the membership `Watcher` is
+given the same closure and its fault is the one a fresh join does clear.
+That distinction is worth the sentence: on 2026-12-30 a session grepped
+`p.repair(` in `Tick`, found it, and filed an issue reporting the repair as
+live without checking whether the closure was ever wired — the only thing
+that decides it. `TestTheProberIsGivenNoRepair` now answers it in a second,
+and holds the decision against a sync that would add the field back with
+nothing going red. Restarting
 the endpoints was credited with a fresh join that re-programs the chip's address
 filter; the mechanism was disproved on 2026-10-12, and the evidence for it was
 the echo above. It cost 21 repairs and 45 `shairport-sync` restarts in one day
