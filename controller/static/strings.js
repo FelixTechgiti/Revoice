@@ -356,6 +356,20 @@
       wizOutputLines(n) { return ` \u2014 ${n} lines`; },
       wizCopyLog: 'Copy log',
       wizNoOutput: '\u2014 no output yet \u2014',
+      // -- Timers: the sound a finished timer rings with --
+      cfgTimers: 'Timers',
+      cfgTimersDesc: 'The sound a finished timer rings with. The shipped one is Home Assistant Voice PE\u2019s, so an Echo sounds like the hardware people already know. Upload your own to replace it \u2014 it is converted once on the way in, and a file that has since been deleted falls back to the shipped sound rather than ringing silently.',
+      cfgTimerSound: 'Alarm sound',
+      cfgTimerSoundShipped: 'Shipped sound (Home Assistant Voice PE)',
+      cfgTimerSoundUpload: 'Upload a sound',
+      cfgTimerSoundPlay: 'Play',
+      cfgTimerSoundStop: 'Stop',
+      cfgTimerSoundDelete: 'Delete',
+      cfgTimerSoundMissing: 'chosen file is gone \u2014 ringing with the shipped sound',
+      cfgTimerSoundHint(minS, maxS) {
+        return `${minS}\u2013${maxS} s. Longer than that and the 0.6 s gap between bursts disappears into it.`;
+      },
+      cfgTimerSoundDeleteAsk(name) { return `Delete the alarm sound "${name}"?`; },
       // -- Provisioning wizard: the step tables (both flows) --
       // Resolved through getters at RENDER time, never at module scope: the
       // tables are module-level consts and the language toggle moves under
@@ -1179,6 +1193,20 @@
       wizOutputLines(n) { return ` \u2014 ${n} Zeilen`; },
       wizCopyLog: 'Protokoll kopieren',
       wizNoOutput: '\u2014 noch keine Ausgabe \u2014',
+      // -- Timer: der Klang, mit dem ein abgelaufener Timer klingelt --
+      cfgTimers: 'Timer',
+      cfgTimersDesc: 'Der Klang, mit dem ein abgelaufener Timer klingelt. Mitgeliefert ist der von Home Assistant Voice PE, damit ein Echo wie die Hardware klingt, die man schon kennt. Eigene Datei hochladen, um ihn zu ersetzen \u2014 sie wird beim Hochladen einmal umgewandelt, und eine inzwischen gelöschte Datei fällt auf den mitgelieferten Klang zurück, statt stumm zu klingeln.',
+      cfgTimerSound: 'Alarmton',
+      cfgTimerSoundShipped: 'Mitgelieferter Klang (Home Assistant Voice PE)',
+      cfgTimerSoundUpload: 'Klang hochladen',
+      cfgTimerSoundPlay: 'Abspielen',
+      cfgTimerSoundStop: 'Stopp',
+      cfgTimerSoundDelete: 'Löschen',
+      cfgTimerSoundMissing: 'gewählte Datei ist weg \u2014 klingelt mit dem mitgelieferten Klang',
+      cfgTimerSoundHint(minS, maxS) {
+        return `${minS}\u2013${maxS} s. Länger, und die 0,6-s-Pause zwischen den Tönen verschwindet darin.`;
+      },
+      cfgTimerSoundDeleteAsk(name) { return `Den Alarmton „${name}" löschen?`; },
       // -- Einrichtungsassistent: die Schritttabellen (beide Abläufe) --
       // Werden über Getter beim RENDERN aufgelöst, nie auf Modulebene: Die
       // Tabellen sind Konstanten auf Modulebene, und die Sprachumschaltung

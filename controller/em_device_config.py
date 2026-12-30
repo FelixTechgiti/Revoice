@@ -88,6 +88,7 @@ async def apply_live_config(device_id: str, live, effective: dict) -> None:
         live.barge_in_enabled = bool(effective["bargeInEnabled"])
     if "bargeInThreshold" in effective:
         live.barge_threshold = float(effective["bargeInThreshold"])
+        live.timer_sound = str(effective["timerSound"] or "")
     if "buttonSingleTapEvent" in effective:
         live.button_single_tap_event = bool(effective["buttonSingleTapEvent"])
     if "buttonMultiTapMs" in effective:

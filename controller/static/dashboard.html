@@ -506,6 +506,19 @@
       text-transform: uppercase; letter-spacing: var(--tracking-heading); margin-bottom: var(--space-6);
     }
 
+    /* A note beside a control: the sentence that says what a value costs,
+       in the same mono as the readouts it explains. Without a class the
+       browser falls back to its own serif at 16px, which is how the timer
+       sound's rows first shipped to a screenshot. */
+    .em-hint {
+      font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--muted);
+      line-height: 1.6;
+    }
+    /* One row of a pick-one list: a filename, a radio mark, and its buttons. */
+    .em-row-name {
+      font-family: var(--font-mono); font-size: var(--fs-base); color: var(--text);
+    }
+
     /* Readout. Was a lit LCD tile; it is now a value in a column, because
        a number the eye has to find twice is not a readout. */
     .em-lcd {

@@ -583,6 +583,7 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
         device.stream_reply = bool(config.get("streamReply", False))
         device.barge_in_enabled = bool(config.get("bargeInEnabled", False))
         device.barge_threshold  = float(config.get("bargeInThreshold", 0.6))
+        device.timer_sound      = str(config.get("timerSound", "") or "")
         device.button_single_tap_event = bool(
             config.get("buttonSingleTapEvent", False)
         )

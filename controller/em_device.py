@@ -417,6 +417,13 @@ class Device:
             on_error=em_tasks.log_exception,
         )
         self.barge_threshold  = 0.6
+        # The file a finished timer rings with, as a bare name in the data
+        # volume's sounds/ dir; empty means the shipped sound. Mirrored
+        # here rather than read from the database at ring time, because
+        # the read would sit in front of the first burst of an alert
+        # whose whole job is to be prompt. Set on connect and on every
+        # config push (tests/test_config_mirrors.py).
+        self.timer_sound: str = ""
         self.barge_detected   = False
         # Set when the interrupting utterance was arbitrated away to another
         # Echo. Separate from barge_detected because the two answer different
