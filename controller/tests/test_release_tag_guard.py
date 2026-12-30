@@ -71,6 +71,7 @@ ACCEPTED = {
         "controller-v2.23.0-fx.1",
         "controller-v2.26.0",
         "controller-ea-v2.26.0-ea.3",
+        "controller-ea-v2027.1.0-ea.12",
     ],
     # Added 2026-12-30. An enumeration listing only `-ea.N` had been sitting
     # in this workflow since 2026-10-23 refusing every `-fx.N` below, and
@@ -110,6 +111,12 @@ REFUSED = {
         "controller-v2.78",
         "v2.78.0-fx.1",
         "controller-ea-v2.78",
+        # The GA prefix with an EA suffix: cut-release routes this to
+        # the EA prefix, and this line refuses it if it arrives anyway.
+        "controller-v2.78.0-ea.1",
+        # ...and the EA prefix with no EA suffix, which would be a GA
+        # build published as a prerelease.
+        "controller-ea-v2.78.0",
         "",
     ],
     "emos-release.yml": [
@@ -160,7 +167,13 @@ def test_cut_release_and_the_workflows_agree_on_what_a_version_is():
 
     A version `cut-release` accepts and `release.yml` then refuses is a tag
     created with nothing published for it, and a tag cannot be moved once a
-    workflow has acted on it.
+    workflow has acted on it. That happened on 2026-10-12.
+
+    The controller side is checked against the tag `cut-release` would
+    ACTUALLY build, not against a `controller-v` prefix assumed here: since
+    2026-12-30 it routes an `-ea.N` version to `controller-ea-v`, which is
+    what lets controller-release.yml refuse `controller-v…-ea.N` outright
+    rather than leaving `:latest` to the add-on pin check.
     """
     cut = (WORKFLOWS / "cut-release.yml").read_text()
     m = re.search(r"grep -qE '(\^\[0-9\].*?)'", cut)
@@ -168,13 +181,34 @@ def test_cut_release_and_the_workflows_agree_on_what_a_version_is():
     version = re.compile(m.group(1))
     firmware = re.compile(_pattern("release.yml"))
     controller = re.compile(_pattern("controller-release.yml"))
+
+    assert 'tag="controller-ea-v$v"' in cut, (
+        "cut-release.yml no longer routes an EA version to the EA prefix, so "
+        "controller-release.yml's refusal of controller-v…-ea.N would refuse "
+        "a tag it had already created")
+
     for v in ("2.63.0-fx.1", "2.26.0", "2.26.0-ea.3", "10.0.0-fx.12"):
         assert version.fullmatch(v), f"cut-release.yml would refuse {v!r}"
         assert firmware.fullmatch("v" + v), (
             f"cut-release.yml accepts {v!r} and release.yml refuses the tag it "
             "would create"
         )
-        assert controller.fullmatch("controller-v" + v), (
-            f"cut-release.yml accepts {v!r} and controller-release.yml refuses "
-            "the tag it would create"
+        # Mirrors cut-release's own case statement.
+        built = ("controller-ea-v" + v) if "-ea." in v else ("controller-v" + v)
+        assert controller.fullmatch(built), (
+            f"cut-release.yml accepts {v!r} and builds {built!r}, which "
+            "controller-release.yml refuses"
         )
+
+
+def test_an_ea_version_can_never_take_the_controller_ga_path():
+    """`controller-v*` moves `:latest`, which every plain Docker install
+    pulls. Two halves hold that shut, and both are asserted: the cutting
+    workflow does not build the mismatched tag, and the release workflow
+    refuses it if one ever arrives by another route."""
+    cut = (WORKFLOWS / "cut-release.yml").read_text()
+    assert re.search(r"\*-ea\.\*\)\s*tag=\"controller-ea-v\$v\"", cut), (
+        "cut-release.yml must send an -ea.N controller version to the EA "
+        "prefix")
+    assert not _accepts("controller-release.yml", "controller-v2.26.0-ea.1")
+    assert not _accepts("controller-release.yml", "controller-ea-v2.26.0")

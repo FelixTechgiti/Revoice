@@ -203,7 +203,25 @@ jobs:
           docker buildx imagetools create \
             -t "$repo:${{ needs.meta.outputs.sha }}" \
             "$repo@$(cat /tmp/digests/amd64)" "$repo@$(cat /tmp/digests/arm64)"
-          digest="$(docker buildx imagetools inspect "$repo:${{ needs.meta.outputs.sha }}" --format '{{json .Manifest}}' | jq -r .digest)"
+          # GHCR does not serve what it has just accepted. Measured twice on
+          # 2026-12-30, on one commit: the push reported DONE at 16:03:07.187
+          # and this read answered `not found` 664 ms later, and on the next
+          # run the same manifest was MANIFEST_UNKNOWN to the scanner five
+          # minutes after its push. Both times the image was perfectly fine —
+          # a by-tag GET afterwards returned 200 with exactly this digest.
+          #
+          # The cost of not retrying is not a lost image, it is a BLOCKED
+          # RELEASE: controller-release.yml refuses a commit whose main build
+          # failed, so a release waits until somebody notices and re-runs a
+          # job by hand. Re-running a whole job to wait out a registry is the
+          # expensive way to sleep.
+          digest=""
+          for attempt in 1 2 3 4 5 6; do
+            digest="$(docker buildx imagetools inspect "$repo:${{ needs.meta.outputs.sha }}" --format '{{json .Manifest}}' | jq -r .digest || true)"
+            case "$digest" in sha256:*) break ;; esac
+            echo "index not served yet (attempt $attempt); waiting ${attempt}0s"
+            sleep "${attempt}0"
+          done
           case "$digest" in sha256:*) ;; *) echo "::error::no index digest"; exit 1 ;; esac
           docker buildx imagetools inspect "$repo@$digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -251,6 +269,21 @@ jobs:
       # been released at this point, so a broken scan step should be visible
       # on main where fixing it is free — that failure mode is exactly how
       # the SBOM step stayed broken through several releases.
+      # Same registry lag as the join above, on the by-DIGEST read this time:
+      # MANIFEST_UNKNOWN five minutes after the push, for a digest a by-tag
+      # GET served at once. Wait for the registry to agree with itself before
+      # handing the reference to a scanner that has no retry of its own.
+      - name: Wait for the digest to be served
+        run: |
+          repo="ghcr.io/${{ needs.meta.outputs.owner }}/revoice-controller"
+          for attempt in 1 2 3 4 5 6; do
+            docker buildx imagetools inspect "$repo@${{ steps.merge.outputs.digest }}" >/dev/null 2>&1 && exit 0
+            echo "digest not served yet (attempt $attempt); waiting ${attempt}0s"
+            sleep "${attempt}0"
+          done
+          echo "::error::${{ steps.merge.outputs.digest }} is still not served"
+          exit 1
+
       - name: Generate SBOM
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
