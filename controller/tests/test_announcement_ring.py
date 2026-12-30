@@ -35,12 +35,12 @@ def test_firmware_without_ring_animations_is_left_alone():
 
 
 def test_the_announcement_path_raises_the_meter_and_clears_it():
-    tree = ast.parse((CONTROLLER / "em_controller.py").read_text())
+    tree = ast.parse((CONTROLLER / "em_playback.py").read_text())
     play = ast.unparse(next(
         n for n in ast.walk(tree)
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "_standalone_play"))
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "play_standalone"))
     raised = play.index("send_led_anim(meter)")
-    played = play.index("em_playback.run_post_turn_playback(")
+    played = play.index("await run_post_turn_playback(")
     # leds_idle, not leds_off: the ring goes back to REST, which is
     # Home Assistant's resting colour when it has been given one.
     cleared = play.index("leds_idle(")

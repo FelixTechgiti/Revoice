@@ -1,5 +1,34 @@
 # emOS changelog
 
+## 0.11.0-fx.1
+
+### Ein Echo ohne WLAN startet jetzt trotzdem
+
+**Wer mit einem Echo umzieht, konnte es bisher nicht mehr erreichen.** Ein
+Gerät, dessen gespeichertes Netz es nicht findet, hat nach zwei Minuten den
+Kopf des Rings rot gefärbt und die Firmware nie gestartet — und ohne laufende
+Firmware gibt es keinen Weg, ihm ein neues Netz zu geben. Über ein Kabel und
+die Einrichtung ging es, sonst nicht.
+
+Das ist jetzt kein Fehlerzustand mehr. Nach zwei Minuten ohne Netz geht der
+Startring aus, die Firmware startet und zeigt ihren eigenen orangen Puls,
+während emOS im Hintergrund weiter versucht, das Netz zu finden. Genau das ist
+die Voraussetzung dafür, dem Echo mit Firmware 2.72.0-fx.1 ein neues WLAN vom
+Handy zu schicken.
+
+Ein Echo, dessen Konfiguration gar kein Netz nennt, wartet weiter — das ist
+ein Gerät mitten in der Einrichtung, kein stehengebliebenes.
+
+Rot bleibt damit zwei Ursachen vorbehalten: `/system` und `/data` lassen sich
+nicht einhängen.
+
+### Die Rückrolle dreht sich nicht mehr im Kreis
+
+Nach drei unbestätigten Starts spielt init das letzte gute Abbild zurück.
+Fehlte dem Echo nur sein Netz, war das gute Abbild genau das laufende, und das
+Gerät hat sich immer wieder dasselbe zurückgeschrieben. Es erkennt diesen Fall
+jetzt und lässt es.
+
 ## 0.10.0-fx.1
 
 ### Der Lautsprecher antwortet, wenn er gefragt wird

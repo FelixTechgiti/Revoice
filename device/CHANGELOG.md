@@ -12,6 +12,57 @@ Newest first. Written for the person deciding whether to push this to a
 device they rely on, so it says what changed, what to expect, and what is
 required of them.
 
+## 2.72.0-fx.1
+
+### Ein Echo ohne WLAN nimmt ein neues vom Handy entgegen
+
+**Umgezogen, Router getauscht, WLAN-Namen geändert: das Echo bekommt das neue
+Netz jetzt über Bluetooth aus der Home-Assistant-App, ohne Kabel und ohne
+Neueinrichtung.** Name, Einstellungen und die Verbindung zum Controller
+bleiben.
+
+Die Aktionstaste sieben Sekunden halten. Auf einem Echo ohne Netz bietet es
+dann zehn Minuten lang die WLAN-Einrichtung an — der Ring pulst langsam blau
+statt orange — und ein kurzer Druck lässt das Handy herein. Auf einem Echo mit
+Netz, aber ohne Controller, koppelt dieselbe Geste weiterhin.
+
+Das braucht emOS 0.11.0-fx.1 auf dem Echo: ältere Stände starten die Firmware
+gar nicht erst, wenn das WLAN fehlt. Die Anleitung steht unter "Give an Echo
+new WiFi from your phone" in `docs/fixing-problems.md`.
+
+Am echten Gerät verifiziert (Echo 15LE, iOS-App): ein gutes Netz wurde
+übernommen und behalten, ein falsches Passwort gemeldet und zurückgedreht. Die
+App zeigt nach einem Fehler weiter "Verbunden" — das ist ein Fehler in ihrem
+Improv-Baustein, nicht in der Firmware.
+
+### Der WLAN-Status kostet keinen Flash-Schreibvorgang mehr
+
+**Jeder Statusbericht — alle 30 Sekunden — hat bisher eine Datei auf dem eMMC
+angelegt und gelöscht.** Das `wpa_cli` von Android 5.1 legt seinen Socket
+unter `/data` ab, und das Echo fragt es bei jedem Takt.
+
+Gemessen an einem Dot 2 auf dem 64-Bit-emOS-Abbild: **60.000
+Schreibanforderungen, 640 MB, in 5,3 Tagen.** Auf dem 32-Bit-Abbild mit
+unserem eigenen `wpa_cli`, das `/tmp` benutzt, waren es 223. FireOS 5 hat
+dieselbe Binärdatei. Verschleiß ist noch keiner messbar.
+
+Status und Signalstärke sprechen jetzt direkt mit dem Supplicant, über eine
+Adresse ohne Datei. `wpa_cli` bleibt für Suchläufe und Einstellungen, die
+jemand selbst anstößt, und als Rückfalloption.
+
+### Echo 2: das Licht zeigt wieder auf die Stimme
+
+Der Echo 2 hat den Ring und die Mikrofone des Dot 2, aber seine LED 0 stand
+auf ungeprüften 240 Grad, und der Mikrofonabstand fehlte — der Zeiger ging
+daneben. Beides ist jetzt nachgemessen (225 Grad, Aktionstaste zwischen LED 7
+und 8). Die festen Daten aller drei Boards stehen in `docs/boards.md`, und ein
+Test fällt um, wenn Tabelle und Code auseinanderlaufen.
+
+### Nicht geprüft
+
+Der Zeiger des Echo 2 ist am Gerät nachgemessen, die neue WLAN-Einrichtung auf
+einem Dot 2 gelaufen. Auf dem Dot 3 ist beides nicht gelaufen.
+
 ## 2.71.0-fx.1
 
 ### ⚠ Lies das zuerst: dieses Release wird von einem neuen Compiler gebaut

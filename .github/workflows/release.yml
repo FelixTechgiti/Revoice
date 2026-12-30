@@ -1,12 +1,13 @@
 name: Device Release (firmware binary)
 
-# Device firmware releases keep plain vX.Y.Z tags — the tag is embedded in
+# Device firmware releases are tagged vYYYY.M.P (v2027.1.0; v2.21.0 and
+# earlier are the old numbering) — the tag is embedded in
 # the binary via -ldflags and compared against firmware_ver by the OTA
 # system, so this scheme must not change. Controller releases use
 # controller-v* tags (see controller-release.yml), which don't match this
 # glob and create no GitHub Release, so OTA's release polling never sees them.
 #
-# Early Access firmware is vX.Y.Z-ea.N, published as a GitHub PRERELEASE.
+# Early Access firmware is vYYYY.M.P-ea.N, published as a GitHub PRERELEASE.
 # Every GA controller since 2.22.0 skips prereleases when it chooses firmware,
 # so an EA build can never reach the GA fleet; EA and dev controllers include
 # them (em_api._fetch_latest_release, version.firmware_key).
@@ -32,7 +33,10 @@ jobs:
     steps:
       # The tag reaches a shell below, and git allows $ ( ) ; in a tag name.
       # Every firmware tag ever cut matches this; anything else is refused
-      # before it can be interpolated anywhere.
+      # before it can be interpolated anywhere. The month is held to 1-12 with
+      # no leading zero because a slip cannot be taken back: v2027.13.0 would
+      # outrank every real release until 2028. 2.x stays for a fix to a 2.x GA
+      # (tests/test_release_tags.py).
       - name: Refuse a malformed tag
         run: |
           # The point is that git allows $ ( ) ; in a tag name and this one
@@ -44,6 +48,15 @@ jobs:
           # it in between because no firmware release was cut between that
           # sync and this one, which is the shape to watch for: a guard
           # tightened upstream fails only at the moment it is finally used.
+          #
+          # **It came back on 2026-12-30, narrower still.** Upstream now also
+          # enumerates the MAJOR — `2.N` or a year from 2027 — because it is
+          # moving to YYYY.M.P. The pattern below already accepts a year
+          # major, since it never named the major at all, so taking upstream's
+          # would buy nothing and refuse `-fx.N` a second time. The rule this
+          # keeps proving: an enumeration tightened upstream is a refusal of
+          # whatever this fork spells differently, and the character class is
+          # the thing to merge.
           echo "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || {
             echo "::error::$GITHUB_REF_NAME is not vX.Y.Z with an optional alphanumeric suffix"; exit 1; }
 
