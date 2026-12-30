@@ -834,6 +834,35 @@ func airplayRunningBinary() string {
 	return AirPlayRunningBinary()
 }
 
+// MutedAtRegister reports whether the microphone is muted right now. Set by
+// cmd at startup; nil until then, and nil in every test that does not care.
+//
+// It exists because mute was the one piece of device state that reached the
+// controller ONLY as a change, and a change is invisible to a controller that
+// was not there for it. A device muted from Home Assistant and then
+// reconnected read as UNMUTED for as long as nobody touched the button -- with
+// the microphone dead, the button LED lit, and the switch in Home Assistant
+// showing off. Nothing was inverted; the copy was simply never refreshed.
+//
+// The mirror of the rule base_os is written around: ask where the CONSUMER
+// needs the answer. The consumer is every reconnect.
+//
+// A hook rather than a read, for AirPlayRunningBinary's reason: the state
+// belongs to internal/server, and importing it here would put the whole local
+// control surface behind the control plane's imports for one bool.
+//
+// It READS and there is no setter. A counterpart letting the controller write
+// mute would put the one-way rule back into a runtime check somebody can drop;
+// the shape of mute_set, which carries no boolean, is what enforces it today.
+var MutedAtRegister func() bool
+
+func mutedAtRegister() bool {
+	if MutedAtRegister == nil {
+		return false
+	}
+	return MutedAtRegister()
+}
+
 func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInfo, data *DataClient) (bool, error) {
 	var connectedAt time.Time
 
@@ -920,6 +949,15 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 		// WHAT the firmware can do, and when the answer to "why is this off"
 		// is a missing file, nobody can tell that from a broken feature
 		// without a shell session on the user's own hardware.
+		// The microphone mute, on REGISTRATION and not only as a change.
+		//
+		// A change is invisible to a controller that was not there for it,
+		// so a device muted from Home Assistant and then reconnected read as
+		// unmuted there -- microphone genuinely dead, button LED lit, the
+		// switch showing off. Absence keeps meaning false, which is what
+		// firmware predating this field means; mute_state remains the
+		// authority for every change after this one.
+		"muted":          mutedAtRegister(),
 		"spotify_status": spotify.Report(),
 		"airplay_status": airplay.Report(airplay2Wanted(), airplayRunningBinary()),
 		// Whether the getaddrinfo shim is installed, and whether this device

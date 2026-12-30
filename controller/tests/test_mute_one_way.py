@@ -182,3 +182,70 @@ def test_the_device_is_the_authority_on_mute_state():
         "every mute_state report must reach the entity, including the ones "
         "a button press produced"
     )
+
+
+# ── Mute must survive a reconnect ──────────────────────────────────────────
+#
+# A state reported only on CHANGE is invisible to a controller that was not
+# there for the change. A device muted from Home Assistant and then
+# reconnected read as UNMUTED here -- microphone genuinely dead, button LED
+# lit, HA's switch showing off. Nothing was inverted; the copy was never
+# refreshed. The mirror of the rule base_os is written around: ask where the
+# CONSUMER needs the answer, and the consumer is every reconnect.
+
+
+def _go_src(name: str) -> str:
+    return _strip_go_comments((DEVICE / name).read_text())
+
+
+def test_the_register_message_carries_the_mute_state():
+    ctl = _go_src("internal/client/control.go")
+    # Whitespace-tolerant: gofmt aligns the values of a map literal into a
+    # column, so the gap after the key widens whenever a longer key is added
+    # beside it. A guard pinning the exact spacing fails on a reformat that
+    # changed nothing it is about.
+    assert re.search(r'"muted":\s*mutedAtRegister\(\),', ctl), (
+        "the register message no longer carries the mute state, so a "
+        "reconnect loses it")
+    assert "var MutedAtRegister func() bool" in ctl
+    cmd = _go_src("cmd/server.go")
+    assert "client.MutedAtRegister = s.IsMuted" in cmd, (
+        "the hook is declared and never wired, so it always answers false")
+
+
+def test_the_controller_reads_it_and_mirrors_it_to_home_assistant():
+    """
+    BOTH copies, because they answer different questions: `device.muted` is
+    what the mic-start refusal reads, and the server's is what HA's switch
+    shows. The two going out of step is the same bug in another costume.
+    """
+    src = _strip_py_comments((CONTROLLER / "em_controller.py").read_text())
+    assert 'device.muted = bool(msg.get("muted", False))' in src
+    assert "esphome.update_mic_muted(device_id, device.muted)" in src
+
+
+def test_the_mute_state_is_read_before_the_entities_are_advertised():
+    """
+    ListEntities is a one-shot and the satellite reads `server.mic_muted` as
+    it runs, so a value arriving afterwards is a state push racing the first
+    read. Ordering, not presence -- both lines exist either way.
+    """
+    src = _strip_py_comments((CONTROLLER / "em_controller.py").read_text())
+    read = src.index('device.muted = bool(msg.get("muted", False))')
+    caps = src.index("esphome.set_device_capabilities(device_id, capabilities)")
+    assert read < caps, (
+        "the mute state must be read before the capabilities go out")
+
+
+def test_the_new_field_is_read_only_at_the_device():
+    """
+    The register field is the DEVICE telling the controller. It must not grow
+    a counterpart that lets the controller tell the device -- the one-way rule
+    is enforced by the shape of `mute_set`, which carries no boolean, and a
+    second path with one would put that rule back into a runtime check
+    somebody can drop.
+    """
+    ctl = _go_src("internal/client/control.go")
+    assert "func mutedAtRegister() bool" in ctl
+    assert "MutedAtRegister func() bool" in ctl
+    assert "SetMutedFromController" not in ctl

@@ -6,7 +6,7 @@
  },
  "functions": {
   "em_barge_watcher.barge_watcher": 293,
-  "em_controller.handle_control": 702,
+  "em_controller.handle_control": 724,
   "em_db.record_device_stats": 206,
   "em_device.Device.__init__": 451,
   "em_device_view.merge_device": 212,
