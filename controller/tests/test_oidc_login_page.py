@@ -106,3 +106,49 @@ def test_every_class_the_login_page_uses_is_styled():
     assert not missing, (
         f"the login page uses {missing} with no rule behind them"
     )
+
+
+def test_a_sign_in_failure_is_named_in_the_readers_language():
+    """
+    The page has an EN/DE switch and showed the API's English either way:
+    `setStatus(err.message)` rendered whatever the server sent, and
+    `em_auth` raises "Invalid username or password". Seen on a German
+    install on 2026-12-30, in the screenshot that reported #422.
+
+    The API stays English — that is the rule for log lines and code strings.
+    What is translated is the CODE, here, so the sentence follows the switch
+    on the page the person is looking at.
+    """
+    assert "e.code = data.code" in PAGE, \
+        "the fetch helper must carry the API's error code to the handler"
+    assert "setStatus(err.message, BAD)" not in PAGE, \
+        "a handler still renders the API's English straight to the reader"
+
+    strings = (CONTROLLER / "static" / "strings.js").read_text()
+    for code, key in (("invalid_credentials", "authInvalidCredentials"),
+                      ("invalid_token", "authInvalidToken"),
+                      ("setup_complete", "authSetupComplete"),
+                      ("invalid_input", "authInvalidInput"),
+                      ("no_access", "authNoAccess")):
+        assert f"{code}:" in PAGE, f"{code} is not mapped on the page"
+        assert strings.count(f"{key}:") == 2, (
+            f"{key} must be in both language tables, found "
+            f"{strings.count(f'{key}:')}")
+
+
+def test_every_auth_code_the_api_raises_has_a_sentence():
+    """
+    The mapping is pinned to `em_auth`'s own codes rather than to a list
+    written here: a sixth code added there must either get a sentence or be
+    a deliberate fallback, and this is what makes that a decision instead of
+    an oversight.
+    """
+    import re
+
+    auth = (CONTROLLER / "em_auth.py").read_text()
+    codes = set(re.findall(r'AuthError\(\s*"([a-z_]+)"', auth))
+    assert codes, "no AuthError codes found — has em_auth moved?"
+    missing = sorted(c for c in codes if f"{c}:" not in PAGE)
+    assert not missing, (
+        f"em_auth raises {missing} and the login page has no sentence for "
+        "them, so they render as the fallback")

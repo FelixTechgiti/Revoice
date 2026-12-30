@@ -549,7 +549,16 @@
         body: JSON.stringify(body),
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      if (!r.ok) {
+        // The CODE is what gets translated; the server's English `error` is
+        // the fallback for a failure that carries none (an HTTP error from
+        // in front of the API, say). The API itself stays English — that is
+        // the rule for log lines and code strings — so the sentence a person
+        // reads is chosen on this page and follows its EN/DE switch.
+        const e = new Error(data.error || `HTTP ${r.status}`);
+        e.code = data.code || '';
+        throw e;
+      }
       return data;
     }
 
@@ -576,6 +585,24 @@
       return m ? m[1] : null;
     }
 
+    // An auth failure the page can name, in the reader's language. An
+    // unknown code falls back to a sentence of ours rather than to the
+    // API's English, because a mixed-language page is worse than a vaguer
+    // one; a failure with no code at all keeps the server's text, which is
+    // the only thing that carries any detail.
+    const AUTH_MESSAGES = {
+      invalid_credentials: 'authInvalidCredentials',
+      invalid_token:       'authInvalidToken',
+      setup_complete:      'authSetupComplete',
+      invalid_input:       'authInvalidInput',
+      no_access:           'authNoAccess',
+    };
+
+    function authErrorMessage(err) {
+      if (!err || !err.code) return (err && err.message) || t('authFailed');
+      return t(AUTH_MESSAGES[err.code] || 'authFailed');
+    }
+
     function oidcErrorMessage(code) {
       switch (code) {
         case 'expired':   return 'That sign-in expired. Please try again.';
@@ -600,7 +627,7 @@
         setStatus(t('accountCreated'), OK);
         enterDashboard(d.token, d.role);
       } catch (err) {
-        setStatus(err.message, BAD);
+        setStatus(authErrorMessage(err), BAD);
         btn.disabled = false;
       }
     });
@@ -618,7 +645,7 @@
         });
         enterDashboard(d.token, d.role);
       } catch (err) {
-        setStatus(err.message, BAD);
+        setStatus(authErrorMessage(err), BAD);
         btn.disabled = false;
       }
     });
