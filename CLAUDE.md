@@ -175,7 +175,19 @@ woran Misserfolg, und was bei einem Fehlschlag mitzubringen ist.
   ja" — bei einem Squash antwortet der PR, bei einem Merge-Commit die
   Vorfahrenschaft.
 - **Ein PR, der ein Issue erledigt, schließt es**: `Closes #nnn` im Rumpf, nicht
-  „Relates to #nnn". GitHub schließt nur bei den Schlüsselwörtern. Ein Fehler,
+  „Relates to #nnn". GitHub schließt nur bei den Schlüsselwörtern.
+
+  **Und die Schlüsselwörter sind englisch, der Rumpf nach §6 deutsch** —
+  eine Reibung zwischen zwei Regeln hier, und sie fällt in die stille
+  Richtung. „Schließt #432" liest sich wie die Erfüllung dieser Regel und
+  tut gar nichts; GitHub sucht `Closes`, `Fixes`, `Resolves` und deren
+  Formen und sonst nichts. Am 2026-12-30 blieben #344 und #432 nach ihrem
+  Merge offen, beide mit „Schließt" im Rumpf.
+
+  Das Schlüsselwort ist ein Token, kein Satz: Es bleibt englisch, auch
+  mitten im deutschen Text. Und weil ein Fehlschlag hier nichts rot macht,
+  gilt die Gegenprobe aus §2 auch dafür — nach dem Merge nachsehen, ob das
+  Issue wirklich zu ist. Ein Fehler,
   der längst behoben ist und offen dasteht, wird als nächstes priorisiert — und
   das trifft ausgerechnet die heikelsten Punkte, weil die zuerst gebaut werden.
   Bleibt ein Teil übrig, schließt der PR das Issue trotzdem, und der Rest wird
