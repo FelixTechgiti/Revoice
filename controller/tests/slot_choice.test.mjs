@@ -233,9 +233,12 @@ function stockImage({ page = 2048, kernel = 300001, ramdisk = 120007, second = 0
 }
 {
   // Cancelling a boot write only hides it: the write carries on.
+  // Matched on the KEY rather than on the English words: the wizard's text
+  // lives in strings.js now, and a guard pinned to one language stops
+  // guarding the day the other one is read.
   check("Cancel step is not offered while the boot partition is written",
-        /\{running && !bootWrite && \([\s\S]{0,200}Cancel step/.test(src)
-        && (src.match(/>Cancel step</g) || []).length === 1);
+        /\{running && !bootWrite && \([\s\S]{0,200}wizCancelStep/.test(src)
+        && (src.match(/wizCancelStep/g) || []).length === 1);
   const bw = src.slice(src.indexOf("const bootWrite ="), src.indexOf(";", src.indexOf("const bootWrite =")));
   check("...in the flash, the FireOS patch, Magisk and a restore",
         ["restoring", "'flash_emos'", "'patch_boot'", "'install_magisk'"].every(x => bw.includes(x)));

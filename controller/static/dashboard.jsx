@@ -5151,25 +5151,29 @@ async function _sha256Hex(buf) {
 //  9  debloat          — pm hide bloat pkgs + service.d daemon-stop script [auto]
 // 10  wifi             — configure WiFi network                            [inputs]
 // 11  install_em       — push binary + startup script                      [file]
+// `label` and `desc` are GETTERS, not values. These tables are module-level
+// consts evaluated once at load, and the language toggle moves under them —
+// a `t()` call here would freeze whichever language the page started in, and
+// it would do it silently, because the first render is always right.
 const _WIZARD_STEPS = [
-  { id: 'connect_android', label: 'Connect Device',     desc: 'Connect the Echo Dot via USB. Device should be on and booted into Android. Appears as "AEOBC" in the USB picker. Already running emOS? It has no adbd, so the picker stays empty — run /init recovery from its console first, then connect here.' },
-  { id: 'connect_twrp',    label: 'Connect to TWRP',   desc: 'Wait for TWRP recovery to appear, then reconnect. Appears as "Echo" in the USB picker.' },
-  { id: 'patch_boot',      label: 'Patch Boot Image',  desc: 'Apply SELinux permissive patch and add init.rc service entries.' },
-  { id: 'install_magisk',  label: 'Install Magisk',    desc: 'Flash Magisk 17.3 for persistent root access.' },
-  { id: 'preseed_db',      label: 'Pre-seed Root DB',  desc: 'Grant root to ADB shell without a screen prompt.' },
-  { id: 'reboot',          label: 'Reboot to Android', desc: 'Reboot device to Android.' },
-  { id: 'reconnect',       label: 'Reconnect',         desc: 'Re-connect ADB as soon as the device appears as "AEOBC" in the USB picker — no need to wait for it to finish booting, the next step does that.' },
-  { id: 'verify_root',     label: 'Verify Root',       desc: 'Confirm Magisk root is working.' },
-  { id: 'disable_alexa',   label: 'Disable Alexa',     desc: 'Silence the Amazon setup assistant and disable the Alexa voice pipeline, before the device ever reaches WiFi.' },
-  { id: 'debloat',         label: 'Debloat',           desc: 'Hide non-essential Amazon packages and stop background daemons (~130MB RAM freed).' },
-  { id: 'wifi',            label: 'Configure WiFi',    desc: 'Connect the device to your local WiFi network.' },
-  { id: 'install_em',      label: 'Install Revoice',  desc: 'Push server binary and startup script to device.' },
+  { id: 'connect_android', get label() { return t('wsConnectDevice'); },  get desc() { return t('wsConnectDeviceFireos'); } },
+  { id: 'connect_twrp',    get label() { return t('wsConnectTwrp'); },    get desc() { return t('wsConnectTwrpFireos'); } },
+  { id: 'patch_boot',      get label() { return t('wsPatchBoot'); },      get desc() { return t('wsPatchBootD'); } },
+  { id: 'install_magisk',  get label() { return t('wsInstallMagisk'); },  get desc() { return t('wsInstallMagiskD'); } },
+  { id: 'preseed_db',      get label() { return t('wsPreseedDb'); },      get desc() { return t('wsPreseedDbD'); } },
+  { id: 'reboot',          get label() { return t('wsReboot'); },         get desc() { return t('wsRebootD'); } },
+  { id: 'reconnect',       get label() { return t('wsReconnect'); },      get desc() { return t('wsReconnectD'); } },
+  { id: 'verify_root',     get label() { return t('wsVerifyRoot'); },     get desc() { return t('wsVerifyRootD'); } },
+  { id: 'disable_alexa',   get label() { return t('wsDisableAlexa'); },   get desc() { return t('wsDisableAlexaD'); } },
+  { id: 'debloat',         get label() { return t('wsDebloat'); },        get desc() { return t('wsDebloatD'); } },
+  { id: 'wifi',            get label() { return t('wsWifi'); },           get desc() { return t('wsWifiFireos'); } },
+  { id: 'install_em',      get label() { return t('wsInstallEm'); },      get desc() { return t('wsInstallEmFireos'); } },
   // Mandatory, not skippable. Every provisioned device carries the runtime,
   // which removes a whole class of "I enabled on-device wake word and nothing
   // happened" — the assets are not in the firmware, so without this step the
   // capability is advertised by a device that cannot actually use it. USB is
   // also much better suited to 15MB than the shell plane.
-  { id: 'install_oww',     label: 'Wake Word Assets',  desc: 'Push the ONNX runtime and wake models (~15MB) used for on-device wake word detection.' },
+  { id: 'install_oww',     get label() { return t('wsInstallOww'); },    get desc() { return t('wsInstallOwwD'); } },
 ];
 
 // Transcript styling only — copy uses e.msg verbatim.
@@ -5236,14 +5240,14 @@ function _wizardLogClass(msg, type) {
 // Code addresses these steps by id (_E below), never by position, so a step
 // can come or go without renumbering the runner and the panels.
 const _EMOS_STEPS = [
-  { id: 'connect_android', mode: 'android', label: 'Connect Device',    desc: 'Connect the Echo via USB. It can be booted into Android or already in TWRP. Appears as "AEOBC" or "AEORD" (Android) or "Echo" (TWRP) in the USB picker. Already running emOS? It has no adbd, so the picker stays empty — run /init recovery from its console first, then connect here.' },
-  { id: 'connect_twrp',    mode: 'twrp',    label: 'Connect to TWRP',   desc: 'Wait for the device to reach TWRP, then reconnect — it appears as "Echo" in the USB picker. Everything after this happens there.' },
-  { id: 'escrow_boot',     mode: 'twrp',    label: 'Escrow Boot Image', desc: 'Read the stock boot partition off the device and keep a copy. This one file is both the build input and your backup if we need to roll back.' },
-  { id: 'install_em',      mode: 'twrp',    label: 'Install Revoice',  desc: 'Push the server binary, startup script and TLS credentials to /data, which survives the boot-partition write.' },
-  { id: 'build_emos',      mode: 'twrp',    label: 'Build emOS',        desc: 'The controller repacks your own escrowed image with the emOS init, reusing your kernel and device trees.' },
-  { id: 'flash_emos',      mode: 'twrp',    label: 'Flash and Verify',  desc: 'Write the built image to the boot partition and read it back to confirm it landed.' },
-  { id: 'reboot_watch',    mode: 'serial',  label: 'Reboot and Watch',  desc: 'Reboot into emOS and follow the first boot over the USB serial console while the ring fills.' },
-  { id: 'wifi_register',   mode: 'serial',  label: 'Configure WiFi',    desc: 'Scan and join a network using the device’s own radio, then wait for it to register with the controller.' },
+  { id: 'connect_android', mode: 'android', get label() { return t('wsConnectDevice'); }, get desc() { return t('wsConnectDeviceEmos'); } },
+  { id: 'connect_twrp',    mode: 'twrp',    get label() { return t('wsConnectTwrp'); },   get desc() { return t('wsConnectTwrpEmos'); } },
+  { id: 'escrow_boot',     mode: 'twrp',    get label() { return t('wsEscrowBoot'); },    get desc() { return t('wsEscrowBootD'); } },
+  { id: 'install_em',      mode: 'twrp',    get label() { return t('wsInstallEm'); },     get desc() { return t('wsInstallEmEmos'); } },
+  { id: 'build_emos',      mode: 'twrp',    get label() { return t('wsBuildEmos'); },     get desc() { return t('wsBuildEmosD'); } },
+  { id: 'flash_emos',      mode: 'twrp',    get label() { return t('wsFlashVerify'); },   get desc() { return t('wsFlashVerifyD'); } },
+  { id: 'reboot_watch',    mode: 'serial',  get label() { return t('wsRebootWatch'); },   get desc() { return t('wsRebootWatchD'); } },
+  { id: 'wifi_register',   mode: 'serial',  get label() { return t('wsWifi'); },          get desc() { return t('wsWifiEmos'); } },
 ];
 
 // Position of each emOS step by id.
@@ -10900,8 +10904,8 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
         {/* Header */}
         <div style={{ borderBottom: '1px solid var(--line)', padding: '20px 24px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
-            <div style={{ fontFamily: "'DM Sans',sans-serif", fontSize: 22, fontWeight: 600, color: 'var(--text)', letterSpacing: '-0.02em' }}>Provision an Echo</div>
-            <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', letterSpacing: '0.12em', textTransform: 'uppercase', marginTop: 4 }}>Chrome or Edge · micro-USB data cable · unlocked Echo</div>
+            <div style={{ fontFamily: "'DM Sans',sans-serif", fontSize: 22, fontWeight: 600, color: 'var(--text)', letterSpacing: '-0.02em' }}>{t('wizTitle')}</div>
+            <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', letterSpacing: '0.12em', textTransform: 'uppercase', marginTop: 4 }}>{t('wizReqs')}</div>
           </div>
           <CircleButton onClick={onClose} title={t('devClose')}>×</CircleButton>
         </div>
@@ -10964,7 +10968,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
             {restored && (
               <div style={{ margin: '6px 0 10px', display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 11, color: 'var(--ok)', lineHeight: 1.7 }}>
-                  Device restored. Unplug it and plug it back in without holding a button, and it starts the software it had before this run.
+                  {t('wizRestored')}
                 </div>
                 <div><Pill accent onClick={onClose}>{t('wizClose')}</Pill></div>
               </div>
@@ -10992,21 +10996,19 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                 stays: step 0 only, and gone once anything has run. */}
             {step === 0 && !flowLocked && isEmos && (
               <div style={{ marginBottom: 12 }}>
-                <Toggle label="Wipe data and cache first"
-                  sub={wipeData
-                    ? 'Erases /data and /cache in TWRP: WiFi, settings and anything installed. Cannot be undone.'
-                    : 'Off: the device keeps its data.'}
+                <Toggle label={t('wizWipeFirst')}
+                  sub={wipeData ? t('wizWipeFirstOn') : t('wizWipeFirstOff')}
                   value={wipeData} onChange={setWipeData}/>
               </div>
             )}
 
             {upcoming.length > 0 && !isDone && !stepFailed && (
               <div className="em-wizard-upcoming">
-                <div className="em-label" style={{ marginBottom: 6 }}>Up next</div>
+                <div className="em-label" style={{ marginBottom: 6 }}>{t('wizUpNext')}</div>
                 {upcoming.map(s => (
                   <div key={s.id} className="em-wizard-upcoming__item">
                     <span className="em-wizard-upcoming__name">{s.label}</span>
-                    <span className="em-wizard-upcoming__desc">{s.desc}{isEmos && s.id === 'connect_twrp' && wipeData && ' Then wipes /data and /cache.'}</span>
+                    <span className="em-wizard-upcoming__desc">{s.desc}{isEmos && s.id === 'connect_twrp' && wipeData && ` ${t('wizThenWipes')}`}</span>
                   </div>
                 ))}
               </div>
@@ -11016,9 +11018,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
               <div className={'em-wizard-status' + (waiting ? ' em-wizard-status--wait' : '')}>
                 <span className="em-wizard-status__dot"/>
                 <span>
-                  {waiting
-                    ? 'Waiting on the device — this can take several minutes and is normal.'
-                    : 'Working on this step…'}
+                  {waiting ? t('wizWaiting') : t('wizWorking')}
                 </span>
               </div>
             )}
@@ -11029,7 +11029,8 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
             {CONNECT.has(step) && stepState[step] === 'pending' && !running && (
               <div style={{ marginBottom: 10 }}>
                 <Pill disabled={!!usbBlocked} onClick={() => runStep(step)}>
-                  {step === 0 ? 'Connect Device' : step === 1 ? 'Connect to TWRP' : 'Reconnect Device'}
+                  {step === 0 ? t('wizConnectDevice')
+                    : step === 1 ? t('wizConnectTwrp') : t('wizReconnectDevice')}
                 </Pill>
               </div>
             )}
@@ -11037,7 +11038,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
             {/* Step 5: reboot button (FireOS flow only — emOS step 5 builds the image) */}
             {!isEmos && step === 5 && stepState[5] === 'pending' && !running && (
               <div style={{ marginBottom: 10 }}>
-                <Pill onClick={() => runStep(5)}>Reboot to Android</Pill>
+                <Pill onClick={() => runStep(5)}>{t('wizRebootAndroid')}</Pill>
               </div>
             )}
 
@@ -11046,14 +11047,14 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
             {!isEmos && step === 3 && stepState[3] !== 'done' && !running && (
               <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--text2)', letterSpacing: '0.08em' }}>
-                  {stepState[3] === 'error' ? 'SELECT A DIFFERENT FILE' : 'MAGISK-V17.3.ZIP'}
+                  {stepState[3] === 'error' ? t('wizPickOtherFile') : 'MAGISK-V17.3.ZIP'}
                 </div>
                 <input
                   type="file" accept=".zip"
                   onChange={e => setMagiskFile(e.target.files[0])}
                   style={{ fontFamily: "'DM Mono',monospace", fontSize: 11 }}
                 />
-                {!!magiskFile && <Pill onClick={() => runStep(3)}>Flash Magisk</Pill>}
+                {!!magiskFile && <Pill onClick={() => runStep(3)}>{t('wizFlashMagisk')}</Pill>}
               </div>
             )}
 
@@ -11063,26 +11064,26 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
             {!isEmos && step === 11 && stepState[11] !== 'done' && !running && (
               <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Pill accent onClick={() => runStep(11, true)}>Install latest from GitHub</Pill>
+                  <Pill accent onClick={() => runStep(11, true)}>{t('wizInstallLatest')}</Pill>
                   <Pill small onClick={doCheckRelease} disabled={checkingRelease}>
-                    {checkingRelease ? 'Checking…' : 'Check for newer release'}
+                    {checkingRelease ? t('wizChecking') : t('wizCheckRelease')}
                   </Pill>
                   {latestRelease && (
                     <span style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)' }}>
-                      Latest on GitHub: {latestRelease.version}
+                      {t('wizLatestOnGithub')} {latestRelease.version}
                     </span>
                   )}
                 </div>
-                <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', letterSpacing: '0.04em' }}>— or —</div>
+                <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', letterSpacing: '0.04em' }}>{t('wizOr')}</div>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--text2)', letterSpacing: '0.08em' }}>
-                  {stepState[11] === 'error' ? 'SELECT A DIFFERENT BUILD (ARMv7)' : 'CUSTOM REVOICE SERVER BINARY (ARMv7)'}
+                  {stepState[11] === 'error' ? t('wizPickOtherBuild') : t('wizOwnBinary')}
                 </div>
                 <input
                   type="file"
                   onChange={e => setBinaryFile(e.target.files[0])}
                   style={{ fontFamily: "'DM Mono',monospace", fontSize: 11 }}
                 />
-                {!!binaryFile && <Pill onClick={() => runStep(11, false)}>Install Custom Build</Pill>}
+                {!!binaryFile && <Pill onClick={() => runStep(11, false)}>{t('wizInstallCustom')}</Pill>}
               </div>
             )}
 
@@ -11091,23 +11092,23 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
             {isEmos && step === _E.install_em && stepState[step] !== 'done' && !running && (
               <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Pill accent onClick={() => runStep(_E.install_em, true)}>Install latest from GitHub</Pill>
+                  <Pill accent onClick={() => runStep(_E.install_em, true)}>{t('wizInstallLatest')}</Pill>
                   <Pill small onClick={doCheckRelease} disabled={checkingRelease}>
-                    {checkingRelease ? 'Checking…' : 'Check for newer release'}
+                    {checkingRelease ? t('wizChecking') : t('wizCheckRelease')}
                   </Pill>
                   {latestRelease && (
                     <span style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)' }}>
-                      Latest on GitHub: {latestRelease.version}
+                      {t('wizLatestOnGithub')} {latestRelease.version}
                     </span>
                   )}
                 </div>
-                <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', letterSpacing: '0.04em' }}>— or —</div>
+                <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', letterSpacing: '0.04em' }}>{t('wizOr')}</div>
                 <input
                   type="file"
                   onChange={e => setBinaryFile(e.target.files[0])}
                   style={{ fontFamily: "'DM Mono',monospace", fontSize: 11 }}
                 />
-                {!!binaryFile && <Pill onClick={() => runStep(_E.install_em, false)}>Install Custom Build</Pill>}
+                {!!binaryFile && <Pill onClick={() => runStep(_E.install_em, false)}>{t('wizInstallCustom')}</Pill>}
               </div>
             )}
 
@@ -11116,17 +11117,17 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                 version that is not published yet. */}
             {isEmos && step === _E.build_emos && stepState[step] !== 'done' && !running && (
               <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <Pill accent onClick={() => runStep(_E.build_emos, true)}>Build with the latest emOS release</Pill>
-                <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', letterSpacing: '0.04em' }}>— or —</div>
+                <Pill accent onClick={() => runStep(_E.build_emos, true)}>{t('wizBuildLatestEmos')}</Pill>
+                <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', letterSpacing: '0.04em' }}>{t('wizOr')}</div>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--text2)', letterSpacing: '0.08em' }}>
-                  {stepState[step] === 'error' ? 'SELECT A DIFFERENT INIT' : 'YOUR OWN INIT BINARY (AARCH64, STATIC)'}
+                  {stepState[step] === 'error' ? t('wizPickOtherInit') : t('wizOwnInit')}
                 </div>
                 <input
                   type="file"
                   onChange={e => setInitFile(e.target.files[0])}
                   style={{ fontFamily: "'DM Mono',monospace", fontSize: 11 }}
                 />
-                {!!initFile && <Pill onClick={() => runStep(_E.build_emos, false)}>Build with this init</Pill>}
+                {!!initFile && <Pill onClick={() => runStep(_E.build_emos, false)}>{t('wizBuildThisInit')}</Pill>}
               </div>
             )}
 
@@ -11136,10 +11137,9 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
             {isEmos && step === _E.flash_emos && stepState[step] !== 'done' && !running && (
               <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 10, color: 'var(--text2)' }}>
-                  Writes the built image to {emosTarget || 'the boot partition'}.
-                  Your escrowed image restores it in about ten seconds and leaves /data alone.
+                  {t('wizFlashNote')(emosTarget || t('wizBootPartition'))}
                 </div>
-                <Pill accent onClick={() => runStep(_E.flash_emos)}>Flash emOS</Pill>
+                <Pill accent onClick={() => runStep(_E.flash_emos)}>{t('wizFlashEmos')}</Pill>
               </div>
             )}
 
@@ -11162,14 +11162,13 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
               && (emosRef || restored) && (
               <div className="em-inset" style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 8, padding: 10 }}>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 10, color: 'var(--text2)' }}>
-                  Put {emosTarget || 'the boot partition'} back to the image escrowed at step 3
-                  {emosRef ? ` (md5 ${emosRef.md5.slice(0, 8)}…)` : ''}. Verified against the
-                  partition afterwards, and /data is untouched — everything installed stays.
+                  {t('wizRestoreNote')(emosTarget || t('wizBootPartition'),
+                    emosRef ? ` (md5 ${emosRef.md5.slice(0, 8)}…)` : '')}
                 </div>
                 {!emosRef && (
                   <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 10, color: 'var(--warn)' }}>
-                    This session has no escrowed image — choose the
-                    {isEmos ? ' revoice-stock-boot-*.img' : ' revoice-boot-before-patch-*.img'} downloaded at step 3.
+                    {t('wizNoEscrow')(isEmos ? 'revoice-stock-boot-*.img'
+                                             : 'revoice-boot-before-patch-*.img')}
                   </div>
                 )}
                 <input type="file" accept=".img"
@@ -11177,7 +11176,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                   style={{ fontFamily: "'DM Mono',monospace", fontSize: 10 }} />
                 <Pill danger disabled={!adb || (!emosRef && !restoreFile)}
                   onClick={() => restoreEscrowedBoot(restoreFile)}>
-                  Restore escrowed boot image
+                  {t('wizRestoreBoot')}
                 </Pill>
               </div>
             )}
@@ -11194,46 +11193,43 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                 itself. */}
             {isEmos && step === _E.reboot_watch && stepState[step] !== 'done' && !running && (
               <div className="em-panel" style={{ marginBottom: 12, borderColor: 'var(--warn)' }}>
-                <div className="em-label" style={{ marginBottom: 6 }}>What you do</div>
+                <div className="em-label" style={{ marginBottom: 6 }}>{t('wizWhatYouDo')}</div>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 10, color: 'var(--text2)', lineHeight: 1.7, marginBottom: 10 }}>
-                  <div>1. Click the button. The Echo reboots into emOS.</div>
-                  <div>2. Pick <strong>emOS</strong> when the browser asks for a serial port. It appears once the ring starts filling.</div>
-                  <div>Keep the cable in: it powers the Echo.</div>
+                  <div>{t('wizBoot1')}</div>
+                  <div>{t('wizBoot2a')}<strong>emOS</strong>{t('wizBoot2b')}</div>
+                  <div>{t('wizBootCable')}</div>
                 </div>
                 <div style={{ marginBottom: 14 }}>
                   {/* After the reboot there is no ADB handle and
                       runRebootAndWatch skips it, so a second click only opens
                       the port picker, which times out if emOS is slow. */}
-                  <Pill accent onClick={() => runStep(_E.reboot_watch)}>{adb ? 'Reboot and Connect Console' : 'Connect Console'}</Pill>
+                  <Pill accent onClick={() => runStep(_E.reboot_watch)}>{adb ? t('wizRebootConnectConsole') : t('wizConnectConsole')}</Pill>
                 </div>
-                <div className="em-label" style={{ marginBottom: 6 }}>The ring</div>
+                <div className="em-label" style={{ marginBottom: 6 }}>{t('wizTheRing')}</div>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 10, color: 'var(--text2)', lineHeight: 1.7 }}>
-                  <div><strong>Blue arc growing</strong> — booting.</div>
-                  <div><strong>Two blue segments throbbing at the bottom</strong> — booted, waiting for WiFi (next step). They turn red after two minutes without WiFi. That is normal here: carry on.</div>
-                  <div><strong style={{ color: 'var(--ok)' }}>Filling to the top, then white</strong> — on the network. Done.</div>
-                  <div><strong style={{ color: 'var(--warn)' }}>Solid amber</strong> — restoring its last good image. Leave it.</div>
-                  <div><strong style={{ color: 'var(--warn)' }}>One red segment partway round, not moving</strong> — a boot stage failed. Recoverable, below.</div>
-                  <div><strong style={{ color: 'var(--error)' }}>One segment orbiting a full blue ring for over a minute</strong> — emOS never started. Needs you, below.</div>
+                  <div><strong>{t('wizRingArc')}</strong> — {t('wizRingArcD')}</div>
+                  <div><strong>{t('wizRingTwo')}</strong> — {t('wizRingTwoD')}</div>
+                  <div><strong style={{ color: 'var(--ok)' }}>{t('wizRingFull')}</strong> — {t('wizRingFullD')}</div>
+                  <div><strong style={{ color: 'var(--warn)' }}>{t('wizRingAmber')}</strong> — {t('wizRingAmberD')}</div>
+                  <div><strong style={{ color: 'var(--warn)' }}>{t('wizRingRed')}</strong> — {t('wizRingRedD')}</div>
+                  <div><strong style={{ color: 'var(--error)' }}>{t('wizRingOrbit')}</strong> — {t('wizRingOrbitD')}</div>
                 </div>
                 {/* Kept whatever it costs in length: it asks somebody to act
                     on their own hardware, and the wrong reaction (power
                     cycling) is what makes a recoverable Echo unrecoverable. */}
                 <p style={{ fontFamily: "'DM Mono',monospace", fontSize: 10, color: 'var(--text2)', lineHeight: 1.7, margin: '10px 0 0' }}>
-                  <strong>Only two of those need you</strong> — <strong>one red segment
-                  partway round, not moving</strong>, or <strong>one segment orbiting a
-                  full blue ring for more than a minute</strong>. Anything else means emOS
-                  is still starting, so leave it to finish; power cycling a recoverable
-                  Echo is what turns it into a case-opening job.{' '}
+                  <strong>{t('wizOnlyTwo')}</strong> — <strong>{t('wizOnlyTwoRed')}</strong>
+                  {t('wizOnlyTwoOr')}<strong>{t('wizOnlyTwoOrbit')}</strong>
+                  {t('wizOnlyTwoRest')}
                   {provBoard === 'radar' || provBoard === 'donut' ? (<>
-                    For either of the two, leave it plugged in and ask on
-                    our <a href="https://discord.gg/Bb5GfuV7Sa" target="_blank" rel="noreferrer">Discord</a>.
+                    {t('wizRecoverDiscordA')}
+                    <a href="https://discord.gg/Bb5GfuV7Sa" target="_blank" rel="noreferrer">Discord</a>
+                    {t('wizRecoverDiscordB')}
                   </>) : (<>
-                    For either of the two, on an Echo Dot 2nd gen: unplug it, hold{' '}
-                    <strong>+</strong> after firebreak's default unlock
-                    or <strong>mute</strong> after <strong>unlock fireos5</strong>, and plug
-                    it back in with the button held until the ring changes. Reconnect here
-                    and use <strong>Restore escrowed boot image</strong>. About ten seconds,
-                    and /data is untouched.
+                    {t('wizRecoverDotA')}<strong>+</strong>{t('wizRecoverDotB')}
+                    <strong>mute</strong>{t('wizRecoverDotC')}<strong>unlock fireos5</strong>
+                    {t('wizRecoverDotD')}<strong>{t('wizRestoreBoot')}</strong>
+                    {t('wizRecoverDotE')}
                   </>)}
                 </p>
               </div>
@@ -11274,19 +11270,19 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                 an issue. */}
             {running && bootWrite && (
               <p className="em-wizard-recovery__hint" style={{ color: 'var(--warn)' }}>
-                Writing the boot partition. Keep the cable in: this step can't be cancelled.
+                {t('wizWritingBoot')}
               </p>
             )}
             {running && !bootWrite && (
               <div style={{ marginBottom: 10, display: 'flex', gap: 8 }}>
-                <Pill danger onClick={() => abandonStep('Step cancelled.')}>Cancel step</Pill>
+                <Pill danger onClick={() => abandonStep('Step cancelled.')}>{t('wizCancelStep')}</Pill>
               </div>
             )}
 
             {/* Retry / recovery — one panel so the primary action is obvious */}
             {stepFailed && !INPUT_STEPS.has(cur.id) && (
               <div className="em-panel em-wizard-recovery">
-                <div className="em-label">This step failed</div>
+                <div className="em-label">{t('wizStepFailed')}</div>
                 {stepError && (
                   <p className="em-wizard-recovery__reason">{_stepFailureReason(stepError)}</p>
                 )}
@@ -11314,13 +11310,13 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                   {!(step === 0 && duplicateDeviceId) && (
                     <Pill accent
                       disabled={cur.id === 'patch_boot' && needF1r30s && !f1r30sFile}
-                      onClick={() => runStep(step)}>Retry</Pill>
+                      onClick={() => runStep(step)}>{t('wizRetry')}</Pill>
                   )}
                    {!CONNECT.has(step) && (
-                    <Pill onClick={reconnectAdb}>{adb ? 'Reconnect' : 'Reconnect device'}</Pill>
+                    <Pill onClick={reconnectAdb}>{adb ? t('wizReconnect') : t('wizReconnectDevice')}</Pill>
                   )}
                   {diagnostics && (
-                    <Pill small onClick={downloadDiagnostics}>Download diagnostics</Pill>
+                    <Pill small onClick={downloadDiagnostics}>{t('wizDownloadDiag')}</Pill>
                   )}
                   {/* Migration keeps the row; the delete below throws it away.
                       Offered first because it is what somebody crossing their
@@ -11361,7 +11357,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                       } catch (e) {
                         addLog(`Delete failed: ${e.error || e.message || 'unknown error'} — check /api/devices/{id} DELETE exists in em_api.py.`, 'error');
                       }
-                    }}>Delete "{duplicateDeviceId}" from controller</Pill>
+                    }}>{t('wizDeleteFromController')(duplicateDeviceId)}</Pill>
                   )}
                 </div>
               </div>
@@ -11369,15 +11365,15 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
 
             {stepFailed && INPUT_STEPS.has(cur.id) && (
               <div className="em-panel em-wizard-recovery">
-                <div className="em-label">This step failed</div>
+                <div className="em-label">{t('wizStepFailed')}</div>
                 {stepError && (
                   <p className="em-wizard-recovery__reason">{_stepFailureReason(stepError)}</p>
                 )}
                 <p className="em-wizard-recovery__hint">{recoveryHint()}</p>
                 <div className="em-wizard-recovery__actions">
-                  <Pill onClick={reconnectAdb}>{adb ? 'Reconnect' : 'Reconnect device'}</Pill>
+                  <Pill onClick={reconnectAdb}>{adb ? t('wizReconnect') : t('wizReconnectDevice')}</Pill>
                   {diagnostics && (
-                    <Pill small onClick={downloadDiagnostics}>Download diagnostics</Pill>
+                    <Pill small onClick={downloadDiagnostics}>{t('wizDownloadDiag')}</Pill>
                   )}
                 </div>
               </div>
@@ -11399,10 +11395,9 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
             {isDone && (
               <div style={{ margin: '6px 0 10px', display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 11, color: 'var(--ok)', lineHeight: 1.7 }}>
-                  Provisioning complete. The device has rebooted and will appear in the dashboard
-                  as a pending device within ~30s.
+                  {t('wizProvisioningDone')}
                 </div>
-                <div><Pill accent onClick={onClose}>Done</Pill></div>
+                <div><Pill accent onClick={onClose}>{t('wizDoneBtn')}</Pill></div>
               </div>
             )}
 
@@ -11415,7 +11410,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                 scrolling box loses the top of it. */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 10 }}>
               <span style={{ fontFamily: "'DM Mono',monospace", fontSize: 9, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.15em' }}>
-                Output{log.length > 0 ? ` — ${log.length} lines` : ''}
+                {t('wizOutput')}{log.length > 0 ? t('wizOutputLines')(log.length) : ''}
               </span>
               {log.length > 0 && (
                 <Pill small onClick={() => {
@@ -11423,7 +11418,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
                   navigator.clipboard.writeText(text)
                     .then(() => addLog('(transcript copied to clipboard)'))
                     .catch(() => addLog('Clipboard blocked by the browser — select the text manually.', 'warn'));
-                }}>Copy log</Pill>
+                }}>{t('wizCopyLog')}</Pill>
               )}
             </div>
             <div
@@ -11432,7 +11427,7 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
               style={{ flex: '1 0 120px', minHeight: 120, marginTop: 10 }}
             >
               {log.length === 0
-                ? <span style={{ color: 'var(--lcd-dim)' }}>— no output yet —</span>
+                ? <span style={{ color: 'var(--lcd-dim)' }}>{t('wizNoOutput')}</span>
                 : log.map((e, i) => (
                   <div key={i} className={_wizardLogClass(e.msg, e.type)}>
                     {e.msg}

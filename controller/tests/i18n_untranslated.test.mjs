@@ -45,6 +45,13 @@ const NOT_PROSE = new Set([
   // Names of files on the operator's own disk, written by the escrow step.
   // A translated filename is a file nobody has.
   'revoice-stock-boot-*.img', 'revoice-boot-before-patch-*.img',
+  // A place, not a word: the server is called Discord in every language.
+  'Discord',
+  // Two things somebody does to the hardware, named as the hardware names
+  // them. `mute` is the legend on the Echo's own button and `unlock fireos5`
+  // is typed at firebreak's prompt — a translated button nobody can find and
+  // a translated command that does nothing are both worse than English.
+  'mute', 'unlock fireos5',
 ]);
 
 // A string is prose when it carries a word of three letters or more. That

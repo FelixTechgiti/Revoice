@@ -148,7 +148,7 @@ check("the wizard warning sits beside the delete it warns about",
       src.indexOf("_deleteHaWarning(dup || { device_id: duplicateDeviceId })")
       > src.indexOf("{stepFailed && !INPUT_STEPS.has(cur.id) && (")
   && src.indexOf("_deleteHaWarning(dup || { device_id: duplicateDeviceId })")
-     < src.indexOf('>Delete "{duplicateDeviceId}" from controller</Pill>'));
+     < src.indexOf("{t('wizDeleteFromController')(duplicateDeviceId)}"));
 
 // The wizard's keep-its-record button states the inverse, and it is right:
 // keeping the row keeps the port, so HA keeps its satellite. Nothing here may

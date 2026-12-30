@@ -1,6 +1,6 @@
 {
   "AddDeviceTile": 2,
-  "App": 8,
+  "App": 5,
   "BleProxyKey": 4,
   "ConnectivityTab": 18,
   "ControllerEndpointsField": 8,
@@ -10,7 +10,7 @@
   "LinkStrip": 1,
   "NumberField": 1,
   "PasswordField": 4,
-  "ProvisionWizard": 75,
+  "ProvisionWizard": 8,
   "SendspinPairing": 4,
   "SettingsPanel": 37,
   "Slider": 1,
