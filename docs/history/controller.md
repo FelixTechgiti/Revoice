@@ -121,6 +121,43 @@ shell. `tests/test_deploy.py` pins that the call site passes the live
 `INGRESS_ONLY` and `request.remote` rather than literals, and that nothing
 else in the tree reads those headers.
 
+**2026-12-30: `INGRESS_ONLY` was false on every add-on for a day, and the
+test that should have caught it had been updated to agree.** Upstream's #924
+moved the flag out of `em_api` into `em_ingressauth` and brought upstream's
+spelling of the environment variable with it. The move arrived in the sync of
+2026-12-29, so `controller/config.yaml` set `REVOICE_HOME_ASSISTANT_INGRESS`
+and the code read `ECHOMUSE_HOME_ASSISTANT_INGRESS`. Every ingress login was
+then refused and the landing page rendered its form — asking an add-on user,
+who has a password sentinel no bcrypt check can match, for a password. Nobody
+could get in at all. Reported from a running fleet on 2.80.0-fx.1.
+
+Three things in it are worth more than the one-line fix:
+
+- **It is the TLS SAN of 2026-09-11 again** (root CLAUDE.md): a constant both
+  halves compare against was RENAMED on one side. `INGRESS_ENV_NAMES` holds
+  both spellings now, which also keeps a container working that somebody
+  still starts with the old one.
+- **The guard compared one half against a copy of itself.** `test_deploy.py`
+  asserted the literal `ECHOMUSE_HOME_ASSISTANT_INGRESS`, so the sync updated
+  the test alongside the code and nothing failed. It reads `config.yaml` now,
+  both channels, so the two halves compare against each other. The general
+  shape: a coupling test naming one side's value in its own source is not a
+  coupling test.
+- **The symptom pointed away from the cause.** A login form is the page
+  working as designed on a container; nothing logged a refusal, because the
+  refusal path has no log line, and the only evidence was the ABSENCE of
+  `[auth] Ingress login:` in the add-on log after the restart. Worth knowing
+  before hunting the next one.
+
+The same sync had also torn the landing page in half, visible in the same
+screenshot: it took upstream's drawing of the hardware as the mark and left
+the fork's stylesheet, so a 180px SVG rendered with no rules, the `h1` with
+browser defaults, and the old wordmark's second half (`<span>ice</span>`,
+which had been the tail of "Rev" + ring-as-o + "ice") stood beside the Echo.
+`tests/test_oidc_login_page.py` now pins that every class the markup uses has
+a rule behind it — that direction only, since a rule nothing uses is dead
+weight rather than something a user sees.
+
 Users are keyed on the **HA user id, never the name** (schema v18,
 `users.ha_user_id`) — names are editable in HA, and keying on one would hand a
 renamed user a fresh account, or hand somebody else's account to whoever took
