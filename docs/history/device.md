@@ -2324,6 +2324,34 @@ Playback ring clearing waits for the device's `playback_stats` (`device.playback
   such driver and we drive gpio444 ourselves. Never read its
   `power_button_state`: it blocked the console.
 
+- **The mute ring is GONE, and the mic button's own LED is the indicator**
+  (2026-12-30). Asked for in one sentence — *damit der Ring fuer eigene Dinge
+  frei ist* — and the trade was stated when it was made: a glance at the ring
+  no longer tells you the mic is off, and the button does. The button LED is a
+  GPIO, so it is the one indicator no ring paint can overwrite, and
+  `setMuteButtonLED`'s own comment had already said "the button itself shows
+  muted, NOT JUST THE RING" — the ring was the second copy of a signal that
+  has dedicated hardware.
+
+  **The 2026-12-29 sync put it back**, shipped it in firmware v2.71.0-fx.1,
+  and deleted the comment that explained the trade; it was reported from a
+  running device the next day. Three things went with the ring and had to be
+  removed again: `showMuteLEDs`/`clearLEDs`, the repaint sites (`restoreRing`,
+  the startup paint, `RestoreMuteRing`), and `suppressPaint`'s `muted` term —
+  along with the `linkDown` term, which exists ONLY to let the link pulse
+  through a suppression this fork does not have. Two terms that exist because
+  of each other both go when the first one does.
+
+  **`TestMuteIsNotAnArgumentToSuppressPaint` pins the ARITY**, not the
+  behaviour: behaviour can be restored by a caller passing `false`, and a
+  three-argument signature is the shape that brings the red ring back with it.
+  The same reasoning as the `mute_set` message carrying no boolean.
+
+  The FireOS 6 caveat below still holds and is what makes the button
+  trustworthy there: Amazon's `amz_privacy` owns the LED and boots unmuted, so
+  `server/privacy.go` reconciles after every press and at boot, resolving every
+  disagreement to muted.
+
 - **Mute ring** (solid red) is device-sovereign — enforced since v2.7.8: controller LED writes are recorded but not painted while muted. Needed because muting now terminates an active turn (controller cancels + `speaker_flush` on `mute_state`), so the cancelled turn's LED cleanup arrives after the red ring is up.
 
 - **Volume arc** owns the ring for its 2s display window against *animations* — they repaint ~every 100ms and would otherwise stomp the arc within one frame. It does **not** outrank a deliberate action-button press: a dot release calls `CancelVolumeDisplay()`, which drops the hold so the listening frame paints (it deliberately does not repaint — the controller's frame lands within an RTT, and clearing to black would put a dark gap between the two). The arc is protection from repaint churn, not from the user. On expiry the ring repaints the latest `baseLEDs` frame (`onDisplayExpire` → `paintBaseLEDs`), handing back mid-animation. The arc shows only for physical volume button presses (v2.9.5): remote sets and the boot-time volume seed apply silently (`volumeController.Set` showRing flag). The mute-button LED is sysfs gpio444, active-high — not the gpio445 in Amazon's `libled_hal.so`, whose constant is off by one and whose pad is muxed away (stock drives the pin via the `/dev/mtgpio` ioctl; see `mute_button.go`).

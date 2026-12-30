@@ -62,9 +62,7 @@ func (s *Server) restoreRing() {
 	if s.volume.DisplayActive() {
 		return // the arc repaints the base itself when it expires
 	}
-	if s.mute.IsMuted() && !s.LinkDown() {
-		s.mute.showMuteLEDs()
-		return
-	}
+	// Mute does not own the ring (see mute.go's applyMute), so there is no
+	// mute ring to come back to: the base state is what was there before.
 	s.paintBaseLEDs()
 }

@@ -69,14 +69,22 @@ func TestFlashHoldsTheRingThenHandsItBack(t *testing.T) {
 	}
 }
 
-func TestFlashOnAMutedConnectedDeviceReturnsToRed(t *testing.T) {
+// Mute does not own the ring on this fork (mute.go), so a flash on a muted
+// device goes back to the BASE state — whatever was being shown — and not to
+// a red ring. Upstream returns to red here; the 2026-12-29 sync brought that
+// back, and this test came with it.
+func TestFlashOnAMutedConnectedDeviceReturnsToTheBaseState(t *testing.T) {
 	ring := &recordingRing{}
 	s := testServer(ring)
 	s.mute.muted = true
+	s.SetLEDs(frame(40, 90, 0), nil)
 
 	s.Flash(200, 200, 200, 20*time.Millisecond)
 	time.Sleep(60 * time.Millisecond)
-	if got := ring.last(); got.R != 180 || got.G != 0 {
-		t.Fatalf("muted device did not return to the red ring: %+v", got)
+	if got := ring.last(); got.R != 40 || got.G != 90 {
+		t.Fatalf("muted device did not return to its base state: %+v", got)
+	}
+	if got := ring.last(); got.R == 180 && got.G == 0 {
+		t.Fatal("the mute ring is back — mute must not paint the ring")
 	}
 }
