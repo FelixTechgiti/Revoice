@@ -49,7 +49,7 @@ runs on the same computer as Home Assistant, or on another one that's always on.
 
 #### Dashboard
 
-The EchoMuse web page, where you add Echoes and change their settings.
+The Revoice web page, where you add Echoes and change their settings.
 
 #### Duck
 
@@ -61,13 +61,9 @@ The Amazon device itself. This manual names the model only when models differ.
 
 #### EchoMuse
 
-This project: the software that turns an old Echo into a voice assistant for
-Home Assistant. It has two halves, the controller and the software on each Echo.
-
-#### EchoMuse app
-
-The easiest way to install the controller, with a few clicks in Home Assistant's
-own app store. Home Assistant used to call its apps add-ons.
+What this project was called before it was renamed to Revoice. You may still
+meet the old name in release notes written at the time, in the project it is
+forked from, and on an Echo set up back then.
 
 #### emOS
 
@@ -76,12 +72,12 @@ wizard installs it.
 
 #### FireOS
 
-Amazon's own system for the Echo. Echoes set up with older versions of EchoMuse
-may still run it.
+Amazon's own system for the Echo. Echoes set up with older versions may still
+run it.
 
 #### Firmware
 
-The EchoMuse program that runs on the Echo. Firmware and emOS are separate, and
+The Revoice program that runs on the Echo. Firmware and emOS are separate, and
 each has its own updates.
 
 #### Fleet
@@ -91,7 +87,7 @@ have its own.
 
 #### Home Assistant
 
-The free smart-home program that EchoMuse works with. It runs on a computer in
+The free smart-home program that Revoice works with. It runs on a computer in
 your home, controls your lights and other devices, and answers what you ask.
 
 #### Link
@@ -116,6 +112,16 @@ controller, and can also be paired with Music Assistant.
 #### Reply
 
 What the Echo says back to you.
+
+#### Revoice
+
+This project: the software that turns an old Echo into a voice assistant for
+Home Assistant. It has two halves, the controller and the software on each Echo.
+
+#### Revoice app
+
+The easiest way to install the controller, with a few clicks in Home Assistant's
+own app store. Home Assistant used to call its apps add-ons.
 
 #### Ring
 
@@ -156,7 +162,7 @@ The part of Home Assistant that turns the reply into a voice.
 #### Unlock
 
 To let an Echo run something other than Amazon's software. You do this before
-installing EchoMuse, with a separate tool called firebreak.
+installing Revoice, with a separate tool called firebreak.
 
 #### Version number
 

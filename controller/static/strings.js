@@ -132,6 +132,17 @@
       signingIn: 'Signing in…',
       creatingAccount: 'Creating account…',
       accountCreated: 'Account created',
+      // Sign-in outcomes, by the API's error CODE. The API answers in
+      // English, as every log line and code string does; what a person
+      // reads is chosen here, so the sentence follows the EN/DE switch on
+      // the page they are looking at. authFailed is the fallback for a code
+      // this table does not know, which is better than showing the raw one.
+      authInvalidCredentials: 'That username and password do not match.',
+      authInvalidToken: 'That setup token is not valid.',
+      authSetupComplete: 'An account already exists — sign in instead.',
+      authInvalidInput: 'Check what you typed and try again.',
+      authNoAccess: 'Your account is not allowed to use Revoice.',
+      authFailed: 'Sign-in failed. Please try again.',
       signedInViaHa: 'Signed in via Home Assistant',
       setupToken: 'Setup token',
       username: 'Username',
@@ -824,6 +835,12 @@
       signingIn: 'Anmeldung läuft…',
       creatingAccount: 'Konto wird angelegt…',
       accountCreated: 'Konto angelegt',
+      authInvalidCredentials: 'Benutzername und Passwort passen nicht zusammen.',
+      authInvalidToken: 'Dieses Einrichtungs-Token gilt nicht.',
+      authSetupComplete: 'Es gibt schon ein Konto — melde dich stattdessen an.',
+      authInvalidInput: 'Sieh dir deine Eingabe noch einmal an.',
+      authNoAccess: 'Dein Konto darf Revoice nicht benutzen.',
+      authFailed: 'Die Anmeldung hat nicht geklappt. Versuch es noch einmal.',
       signedInViaHa: 'Über Home Assistant angemeldet',
       setupToken: 'Einrichtungs-Token',
       username: 'Benutzername',
