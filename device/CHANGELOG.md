@@ -12,6 +12,94 @@ Newest first. Written for the person deciding whether to push this to a
 device they rely on, so it says what changed, what to expect, and what is
 required of them.
 
+## 2.71.0-fx.1
+
+### ⚠ Lies das zuerst: dieses Release wird von einem neuen Compiler gebaut
+
+**Das Compiler-Image hat in diesem Stand Go 1.24.0 auf 1.27.5 gehoben.** Das
+NDK und das Basis-Image sind unverändert, aber der Compiler selbst ist einer,
+mit dem noch kein Binary auf echter Hardware gelaufen ist. CI übersetzt
+dieses Image nie — es gibt also keinen Testlauf, der dir das abnimmt. Ein
+abgedrifteter Compiler zeigt sich zuerst als ein Binary, das das Gerät nicht
+ausführt.
+
+**Was dich davor bewahrt, und warum du trotzdem danebenstehen solltest:** Die
+Firmware liegt in zwei Slots. Beendet sich der Server dreimal hintereinander
+in weniger als 15 Sekunden, legt `start_server.sh` den Symlink auf den alten
+Slot zurück und startet damit — dein Echo kommt also mit 2.70.0-fx.1 wieder,
+ohne dass du etwas tust. Läuft der neue Server einmal 15 Sekunden oder
+länger, gilt der Start als gelungen und der Zähler fällt zurück.
+
+Was dieser Schutz nicht abdeckt: ein Binary, das startet und sich danach
+falsch verhält. **Aktualisiere ein Echo zuerst, nicht alle**, und lass es
+einen Tag laufen, bevor der Rest folgt.
+
+### Das Echo hört besser, und es kostet weniger
+
+- **Zwei Wakewords pro Echo** (#112). Das zweite wird im Dashboard gewählt und
+  landet beim nächsten Verbinden auf dem Gerät.
+- **Die Aufnahme liest eine Periode hinter dem Hardware-Zeiger.** Vorher las
+  sie am Zeiger und bekam Audio, das die DMA noch nicht geschrieben hatte —
+  ohne Fehlermeldung. Darauf standen ein halbes Dutzend Korrekturstufen, die
+  jetzt nichts mehr auszugleichen haben.
+- **Das Melspektrogramm läuft nativ auf pffft statt in ONNX Runtime**, für das
+  eine Modell 29-mal billiger; bei jedem Laden gegen das installierte Modell
+  geprüft, und bei Abweichung bleibt ORT zuständig und sagt warum.
+- **Eine private Sitzung beginnt am Ende des Wakeworts** (#1173), nicht davor.
+- **Das Mikrofon öffnet seine ALSA-Aufnahme neu, wenn sie endet.** Vorher
+  blieb das Echo danach endgültig taub.
+- **Während einer Antwort hören mehrere Mikrofone mit** (Dot 3: alle drei), so
+  dass Dazwischenreden auch dann erkannt wird, wenn die Strahlrichtung nicht
+  stimmt.
+
+### Klang
+
+- **Der Dot 3 bekommt sein eigenes Voicing**, mit Schutz aus den gemessenen
+  Werten seines Treibers, und einen Lautstärkeboden bei −50 dB.
+- **Der Radar zischt im Leerlauf nicht mehr**: der Verstärker geht nach fünf
+  Sekunden Stille wieder auf stumm (#1153). Sein Lautstärkeboden liegt
+  ebenfalls bei −50 dB (#1157).
+- **Die Echounterdrückung rechnet auf pffft mit NEON**, mit 80-ms-Frame und
+  80-ms-Tail und einem Filter je Mikrofon; die Hardware-Referenz wird gegen
+  Aliasing gefiltert, damit auch Stereo einrastet (#273).
+
+### Ring und Bedienung
+
+- **Der Ring zeigt zur Stimme**, auf beiden Dots, statt zum gerade benutzten
+  Mikrofon.
+- **Identify hat eine eigene Ring-Ebene** mit eigener Nachricht und
+  Capability.
+- **Dot 3: die Stummschaltung folgt dem Hardware-Latch**, so dass zwei schnelle
+  Tastendrücke Ring und Tastenlicht nicht mehr auseinanderlaufen lassen.
+- **„Config applied" nennt die Einstellungen, die sich geändert haben**
+  (#1334).
+
+### Streaming
+
+- **Sendspin liest den 13-Byte-Kopf der Spezifikation immer.** Die alte
+  Schätzung las bei einem Vorlauf ab 16,78 Sekunden das oberste Byte von
+  `send_ahead` mit und machte aus Opus Rauschen (#1377).
+- **Der Client sendet nur noch die Formen der Spezifikation.** Music Assistant
+  vor 2.10.7 wird damit nicht mehr unterstützt.
+- **Turn-Audio geht als Opus nach oben**, mit dem Sprachwert, den das Echo
+  selbst vergeben hat.
+
+### Sicherheit
+
+- **Eine CA-Datei, die sich nicht verwenden lässt, schliesst die Verbindung**,
+  statt auf unverschlüsselt zurückzufallen.
+- **SSH auf emOS** lässt sich pro Echo einschalten; `tinysshd` startet die
+  init, nicht die Firmware, also ist es auch dann erreichbar, wenn der Server
+  nicht hochkommt.
+
+### Nicht geprüft
+
+Dieses Release ist **ohne UAT-Lauf** geschnitten. Es gibt keinen Bericht unter
+`docs/uat-results/` dafür, und keines der oben genannten Geräteverhalten ist
+auf echter Hardware nachgemessen worden. Was geprüft ist: die gesamte
+Go-Testsuite, `go vet`, der Build mit dem gepinnten Compiler und die
+emOS-Checks, alle in CI.
+
 ## 2.70.0-fx.1
 
 ### Spotify Connect kann wieder in der Liste auftauchen
