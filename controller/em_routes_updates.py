@@ -369,8 +369,26 @@ async def _post_check_release(request: web.Request) -> web.Response:
     # Same button, same question: the Updates tab shows emOS beside firmware.
     await em_releases.fetch_emos()
     if release is None:
+        # Rate limiting is not a failure to REACH GitHub, and saying so sends
+        # the reader to their router (#455). Anonymous GitHub allows 60
+        # requests an hour per address and this process spends them on four
+        # questions, so a household behind one address runs out — the answer
+        # that helps is when it can be asked again, and whether a token
+        # would end it.
+        held, why = em_releases.throttle_hold()
+        if held > 0:
+            return em_http.error("rate_limited", _rate_limited_text(held, why), 429)
         return em_http.error("no_release", "Could not fetch release from GitHub", 502)
     return em_http.ok(release)
+
+
+def _rate_limited_text(held: float, why: str) -> str:
+    """What to tell somebody who just pressed Check for updates."""
+    mins = max(1, int(held // 60 + (1 if held % 60 else 0)))
+    when = "about a minute" if mins == 1 else f"about {mins} minutes"
+    return (f"GitHub is rate-limiting this controller ({why or 'no quota left'}). "
+            f"The next check can run in {when}. Polling less often, or setting "
+            f"{em_releases.GITHUB_TOKEN_ENV}, raises the limit.")
 
 
 @auth.require_admin

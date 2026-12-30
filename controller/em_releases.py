@@ -137,6 +137,26 @@ _release_cache: dict = {}
 _release_cache_ts: float = 0.0
 RELEASE_CACHE_TTL = 60  # seconds
 
+# When fetch_firmware last TRIED, successful or not. None means never.
+#
+# `last_update_check` in the database is written only on a SUCCESS, and
+# cached_firmware's staleness test reads it — so once GitHub starts refusing,
+# that stamp stops advancing and every caller sees a cache that is for ever
+# overdue. The dashboard polls /api/system/status, which calls
+# cached_firmware, so an open browser tab then drives a GitHub request every
+# time the throttle gate opens: a loop where being rate-limited is what
+# generates the requests that keep it rate-limited.
+#
+# Measured on a live install 2026-12-30, from the add-on's own log: polls at
+# 23:36:34, 23:38:34, 23:40:34, 23:41:34, 23:43:34, 23:45:34, 23:47:33 and
+# 23:48:34 — the gate's hold-off, end to end, for hours, with nothing in the
+# dashboard saying why (#455).
+#
+# Monotonic and in memory on purpose: it bounds RETRIES, and a restart is
+# allowed one attempt. A persisted stamp would also have to be correct across
+# a clock step, which is the thing em_ghthrottle keeps two clocks to avoid.
+_last_attempt_mono: Optional[float] = None
+
 # Eine Sperre fuer JEDE GitHub-Abfrage dieses Prozesses (#409). Das Limit
 # haengt an der ADRESSE: ist die Firmware-Abfrage abgewiesen, ist die
 # emOS-Abfrage eine Sekunde spaeter derselbe Client am selben Server, und sie
@@ -204,6 +224,44 @@ _controller_cache_ts: float = 0.0
 # The newest emOS release's tag, as last seen. `emos_latest_version` falls
 # back to the stored copy, so a restart does not blank the Updates tab.
 _emos_latest: str = ""
+
+
+def _due(last_check: Optional[str], interval: float,
+         attempt: Optional[float], now_epoch: float, now_mono: float) -> bool:
+    """
+    Whether a caller may spend a GitHub request now.
+
+    Two conditions, and the second is the one that was missing: the stored
+    stamp must be older than the interval (it is written on success), AND no
+    ATTEMPT may have been made inside the interval. Without the second, a
+    run of failures leaves the first condition permanently true and every
+    dashboard poll becomes a GitHub request.
+
+    Pure, with both clocks injectable, because what it decides is a request
+    rate and the suite cannot wait an hour to check one.
+    """
+    if attempt is not None and (now_mono - attempt) <= interval:
+        return False
+    if not last_check:
+        return True
+    try:
+        return (now_epoch - float(last_check)) > interval
+    except (TypeError, ValueError):
+        # An unreadable stamp is not a licence to poll on every request.
+        return True
+
+
+def throttle_hold() -> tuple[float, str]:
+    """
+    How long every GitHub poll is held off, and why. (0.0, "") when open.
+
+    The gate already holds the answer; nothing above it could ask. So a
+    refusal reached the dashboard as "could not fetch release from GitHub",
+    which names the wrong thing: GitHub answered, it answered 403, and it
+    said when to come back. Somebody reads the old wording as their network
+    being broken and goes looking there (#455).
+    """
+    return _gh_gate.blocked_for(time.monotonic()), _gh_gate.reason
 
 
 def firmware_version() -> str | None:
@@ -288,9 +346,8 @@ async def cached_firmware() -> Optional[dict]:
         # poll loop reads this the same way, so the knob does what the
         # privacy section implies it does.
         interval = check_interval()
-        if (interval > 0
-                and (not last_check
-                     or (time.time() - float(last_check)) > interval)):
+        if interval > 0 and _due(last_check, interval, _last_attempt_mono,
+                                 time.time(), time.monotonic()):
             fresh = await fetch_firmware()
             if fresh:
                 return fresh
@@ -346,9 +403,14 @@ async def fetch_firmware(force: bool = False) -> Optional[dict]:
     """
     global _release_cache, _release_cache_ts
 
+    global _last_attempt_mono
+
     loop = asyncio.get_running_loop()
     repo = await loop.run_in_executor(
         None, db.get_config, "github_repo", DEFAULT_GITHUB_REPO)
+    # Stamped before the request, not after: what this bounds is how often
+    # the attempt is made, and an attempt that raises is still an attempt.
+    _last_attempt_mono = time.monotonic()
     log.info(f"[api] Polling GitHub releases for {repo}")
     releases = await _github_releases(repo, "firmware releases")
     if releases is None:
