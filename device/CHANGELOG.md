@@ -12,6 +12,29 @@ Newest first. Written for the person deciding whether to push this to a
 device they rely on, so it says what changed, what to expect, and what is
 required of them.
 
+## 2.73.0-fx.1
+
+### Der Ring gehört wieder dir, auch wenn das Mikrofon aus ist
+
+**Seit 2.71.0-fx.1 leuchtete bei stummem Mikrofon wieder der ganze Ring rot,
+und nichts anderes kam dagegen an.** Das war nicht so gedacht: die rote
+Mikrofontaste zeigt an, dass das Mikrofon aus ist, und der Ring bleibt frei —
+für Home Assistant und für alles, was du sonst darauf zeigen lässt. Der grosse
+Upstream-Sync hatte das umgedreht.
+
+Jetzt wieder: stumm schalten färbt nur die Taste. Der Ring macht weiter, was
+er gerade machte, und eine Farbe, die du über Home Assistant setzt, bleibt
+auch im stummen Zustand stehen.
+
+**Was du dafür aufgibst,** und das gehört dazu: ein Blick auf den Ring sagt
+nicht mehr, ob das Mikrofon aus ist. Die Taste sagt es, und sie ist die
+einzige Anzeige am Gerät, die keine Ringfarbe überschreiben kann. Wenn du
+unsicher bist, sag das Wakeword — ein stummes Echo reagiert nicht.
+
+Auf einem Echo mit FireOS 6 gehört die Tastenleuchte Amazons eigenem Treiber,
+der beim Neustart vergisst, was war. Das Echo gleicht nach jedem Tastendruck
+und bei jedem Start ab und entscheidet jede Abweichung zugunsten von „stumm".
+
 ## 2.72.0-fx.1
 
 ### Ein Echo ohne WLAN nimmt ein neues vom Handy entgegen
