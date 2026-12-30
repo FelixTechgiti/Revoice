@@ -1,5 +1,49 @@
 # Changelog
 
+## 2.85.0-fx.1
+
+### Den Alarmton auf dem Echo selbst anhören
+
+**Config → Timer → „Auf <Echo> abspielen".** Bisher spielte die Vorschau im
+Browser ab, und die beantwortet „ist das die Datei, die ich meinte". Die
+Frage, die man eigentlich hat, wenn man einen Alarmton für ein Gerät in
+einem anderen Raum auswählt, ist eine andere: wie klingt das dort, bei
+dessen Lautstärke. Das kann nur das Echo beantworten.
+
+Der Knopf steht in den Einstellungen eines einzelnen Echos und spielt den
+dort gewählten Klang genau einmal ab. In der Flottenansicht steht
+stattdessen, welche Seite ein Gerät hat — es gibt dort keines, auf dem
+abgespielt werden könnte.
+
+**Die Vorschau lehnt ab, statt zu unterbrechen.** Läuft gerade ein
+Gespräch, Musik, eine Ansage oder ein klingelnder Timer, sagt der Knopf,
+was gerade läuft, und spielt nichts. Ein Timer unterbricht mit gutem Grund;
+eine Vorschau von einer Konfigurationsseite aus ist das nicht wert. Warten
+wäre die schlechtere Antwort: ein Ton, der zwei Minuten später in einem
+anderen Raum losgeht, überrascht nur.
+
+Eine gewählte Datei, die inzwischen gelöscht wurde, spielt hier **nicht**
+den mitgelieferten Klang ersatzweise ab, sondern sagt, dass sie weg ist.
+Beim echten Klingeln bleibt der Ersatz, weil Stille die schlechteste
+Antwort auf einen abgelaufenen Timer ist — bei einer Vorschau ist sie eine
+Erfolgsmeldung über genau das, was geprüft werden sollte.
+
+### Zwei unsichtbare Bedienelemente in der hellen Darstellung
+
+Beide kamen mit 2.84.0-fx.1 und betreffen dieselbe Liste:
+
+- Der **Abspielen-Knopf** neben einem hochgeladenen Klang war weiß auf
+  Creme und damit schlicht nicht zu sehen.
+- Der **Name des Klangs** stand bei einem Kontrast von 1.13:1, also
+  ebenfalls praktisch unsichtbar.
+
+In der dunklen Darstellung war beides richtig, was der Grund ist, warum es
+durchgerutscht ist. Gefunden wurde es, indem die Seite angesehen wurde, und
+nicht von einem Test; der Test dafür gibt es jetzt.
+
+Dasselbe trifft noch die **Texteingabefelder** der Oberfläche. Das ist
+älter und wird getrennt behoben.
+
 ## 2.84.0-fx.1
 
 ### Der Weckton eines Timers lässt sich austauschen
