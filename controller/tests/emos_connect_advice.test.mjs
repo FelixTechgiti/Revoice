@@ -117,17 +117,37 @@ check("a non-string message does not throw",
 // have to say it, which a single search-and-replace would miss if only one
 // were changed.
 
+// The two descriptions live in strings.js since the wizard was translated,
+// one key per flow, and both are checked in BOTH languages. Somebody reading
+// the German one is in exactly the dead end this text exists to prevent: emOS
+// has no adbd, so retrying can never work, and /init recovery is the only way
+// out. A route named in English and dropped from the German helps nobody who
+// set the dashboard to German.
 {
-  const descs = [...src.matchAll(/id: 'connect_android',[\s\S]*?desc: '([^']*)'/g)]
-    .map(m => m[1]);
-  check("both flows define the connect step", descs.length === 2,
-        `found ${descs.length}`);
-  check("both descriptions mention emOS",
-        descs.length === 2 && descs.every(d => d.includes("emOS")),
-        JSON.stringify(descs));
-  check("both descriptions name /init recovery",
-        descs.length === 2 && descs.every(d => d.includes("/init recovery")),
-        JSON.stringify(descs));
+  const strings = readFileSync(join(HERE, "..", "static", "strings.js"), "utf8");
+  global.window = global;
+  // eslint-disable-next-line no-eval
+  (0, eval)(strings);
+  const KEYS = ["wsConnectDeviceFireos", "wsConnectDeviceEmos"];
+  for (const lang of ["en", "de"]) {
+    global.EM_I18N.set(lang);
+    const S = global.EM_I18N.strings();
+    const descs = KEYS.map(k => S[k]);
+    check(`both flows define the connect step in ${lang}`,
+          descs.every(d => typeof d === "string" && d.length > 80),
+          `found ${JSON.stringify(descs.map(d => (d || "").length))}`);
+    check(`both descriptions mention emOS in ${lang}`,
+          descs.every(d => (d || "").includes("emOS")),
+          JSON.stringify(descs));
+    check(`both descriptions name /init recovery in ${lang}`,
+          descs.every(d => (d || "").includes("/init recovery")),
+          JSON.stringify(descs));
+  }
+  global.EM_I18N.set("en");
+  // And the tables still reach them, or the keys are right and unread.
+  for (const k of KEYS) {
+    check(`${k} is wired into a step table`, src.includes(`t('${k}')`), true);
+  }
 }
 
 // Every line is rendered by addLog, which takes a level. A typo there renders

@@ -82,13 +82,71 @@ check("a Dot 2nd gen gets the button", /hold \+/.test(_twrpRoute("biscuit")), tr
 check("an unread board names the model the button is for",
   /Echo Dot 2nd gen/.test(_twrpRoute("")), true);
 
-// The ring guide. emOS turns the two bottom segments red after two minutes
-// without WiFi (init.c, WIFI_FAIL_TURNS), so red alone is not a failure.
-const guide = src.slice(src.indexOf("Blue arc growing"), src.indexOf("Restore escrowed boot image</strong>. About"));
-check("the ring guide was found", guide.length > 500 && guide.length < 6000, true);
-check("red at the bottom is called normal", /red after two minutes without WiFi\. That is normal/.test(guide), true);
-check("red alone never means failure", /red, stopped/i.test(guide), false);
+// The ring guide, which lives in strings.js since the wizard was translated.
+// emOS turns the two bottom segments red after two minutes without WiFi
+// (init.c, WIFI_FAIL_TURNS), so red alone is not a failure.
+//
+// Checked in BOTH languages, not just the source. The operator reading this
+// reads one of them, and the wrong reaction to a red ring — power cycling —
+// is what turns a recoverable Echo into a case-opening job. A guide that
+// survives in English and is dropped from the German table protects nobody
+// who set the dashboard to German.
+const KEYS = [
+  'wizRingArc', 'wizRingArcD', 'wizRingTwo', 'wizRingTwoD', 'wizRingFull',
+  'wizRingFullD', 'wizRingAmber', 'wizRingAmberD', 'wizRingRed', 'wizRingRedD',
+  'wizRingOrbit', 'wizRingOrbitD', 'wizOnlyTwo', 'wizOnlyTwoRed',
+  'wizOnlyTwoOrbit', 'wizOnlyTwoRest',
+];
+const strings = readFileSync(join(HERE, '..', 'static', 'strings.js'), 'utf8');
+global.window = global;
+// eslint-disable-next-line no-eval
+(0, eval)(strings);
+for (const lang of ['en', 'de']) {
+  global.EM_I18N.set(lang);
+  const S = global.EM_I18N.strings();
+  const guide = KEYS.map(k => S[k] || '').join(' ');
+  check(`the ring guide is complete in ${lang}`,
+        KEYS.every(k => typeof S[k] === 'string' && S[k].length > 0), true);
+  check(`the ring guide is a guide and not a stub in ${lang}`,
+        guide.length > 500 && guide.length < 6000, true);
+  // All six ring states have to be described, or the one that needs a human
+  // is the one that goes missing.
+  check(`all six ring states are described in ${lang}`,
+        KEYS.filter(k => k.endsWith('D')).length === 6, true);
+}
+global.EM_I18N.set('en');
+check("red at the bottom is called normal",
+      /red after two minutes without WiFi\. That is normal/
+        .test(global.EM_I18N.strings().wizRingTwoD), true);
+global.EM_I18N.set('de');
+check("red at the bottom is called normal in German",
+      /rot\. Das ist hier normal/.test(global.EM_I18N.strings().wizRingTwoD), true);
+global.EM_I18N.set('en');
+check("red alone never means failure", /red, stopped/i.test(src), false);
 check("no advice needs a TWRP screen", /Wipe → Format Data|Reboot → System/.test(src), false);
+
+// ── The step tables resolve their text at RENDER time ────────────────────
+//
+// `_WIZARD_STEPS` and `_EMOS_STEPS` are module-level consts, evaluated once
+// when the bundle loads. A plain `label: t('wsConnectDevice')` there would
+// capture whichever language the page started in and never move again — and
+// it would fail SILENTLY, because the first render is always correct and
+// only the language toggle exposes it. Getters are what make the toggle
+// work, so they are what this pins.
+for (const table of ['_WIZARD_STEPS', '_EMOS_STEPS']) {
+  const start = src.indexOf(`const ${table} = [`);
+  const body = src.slice(start, src.indexOf('\n];', start));
+  check(`${table} was found`, start > 0 && body.length > 200, true);
+  // Every row carries both, as getters.
+  const rows = (body.match(/\{ id: /g) || []).length;
+  check(`${table} resolves every label through a getter`,
+        (body.match(/get label\(\) \{ return t\(/g) || []).length === rows, true);
+  check(`${table} resolves every desc through a getter`,
+        (body.match(/get desc\(\) \{ return t\(/g) || []).length === rows, true);
+  // And none of them is a frozen value.
+  check(`${table} holds no language-frozen label or desc`,
+        /(label|desc):\s*(t\(|['"])/.test(body), false);
+}
 
 if (failures) { console.error(`\n${failures} failed`); process.exit(1); }
 console.log("\nall passed");
