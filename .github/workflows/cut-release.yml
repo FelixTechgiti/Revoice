@@ -85,7 +85,20 @@ jobs:
             exit 1
           fi
           case '${{ inputs.kind }}' in
-            controller) tag="controller-v$v"; notes_file="controller/CHANGELOG.md" ;;
+            # An EA version takes the EA PREFIX, because the prefix is what
+            # decides the channel downstream: controller-release.yml reads
+            # `controller-v*` as GA and moves `:latest`, which every plain
+            # Docker install pulls. A version ending `-ea.N` behind the GA
+            # prefix was therefore one typo away from shipping an Early
+            # Access build to everybody, with only the add-on pin check in
+            # the way. Routing it here is what lets that workflow refuse the
+            # mismatched form outright.
+            controller)
+              case "$v" in
+                *-ea.*) tag="controller-ea-v$v" ;;
+                *)      tag="controller-v$v"    ;;
+              esac
+              notes_file="controller/CHANGELOG.md" ;;
             firmware)   tag="v$v";            notes_file="device/CHANGELOG.md"     ;;
             # The endpoint binaries are upstream programs, not ours: there is
             # no changelog of ours to quote, and their release body is written

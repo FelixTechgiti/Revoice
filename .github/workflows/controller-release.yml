@@ -88,14 +88,22 @@ jobs:
           # for its move to YYYY.M.P. A year major already matches below,
           # because the major is not enumerated here at all.
           #
-          # Upstream's version also matches the two prefixes APART, so that
-          # `controller-v…-ea.N` — one word short of the EA tag — is refused
-          # here. Declined: `tests/test_release_tag_guard.py` pins that every
-          # version `cut-release.yml` accepts produces a `controller-v` tag
-          # this line admits, and `-ea.N` is one of them. What stops such a
-          # tag moving `:latest` is the add-on pin check further down, which
-          # is where upstream's own test says it is caught anyway.
-          echo "$GITHUB_REF_NAME" | grep -Eq '^controller-(ea-)?v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || {
+          # The two prefixes are matched APART, so `controller-v…-ea.N` — one
+          # word short of the EA tag — stops here instead of at the add-on pin
+          # check further down. `controller-v*` moves `:latest`, which every
+          # plain Docker install pulls, so the distance between a typo and an
+          # Early Access build on every installation was one check that only
+          # holds while the pin happens to name something else.
+          #
+          # This was declined on 2026-12-30 and taken the next hour, once
+          # `cut-release.yml` learned to route an `-ea.N` version to the EA
+          # prefix itself: before that, refusing the form here would have
+          # refused a tag the cutting workflow had already created.
+          #
+          # The SUFFIX stays a character class on both branches, which is the
+          # whole lesson of the firmware tag refused on 2026-10-12 — upstream
+          # enumerates `-ea.N` and this fork cuts `-fx.N`.
+          echo "$GITHUB_REF_NAME" | grep -Eq '^controller-(v[0-9]+\.[0-9]+\.[0-9]+(-fx\.[0-9A-Za-z.]+)?|ea-v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+)$' || {
             echo "::error::$GITHUB_REF_NAME is not a controller version tag"; exit 1; }
           case "$GITHUB_REF_NAME" in
             controller-ea-v*)
