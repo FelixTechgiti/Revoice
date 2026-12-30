@@ -383,6 +383,14 @@
       cfgTimerSoundOnEchoCut: 'Cut short \u2014 something else took the speaker.',
       cfgTimerSoundOnEchoFailed: 'The Echo could not play it.',
       cfgTimerSoundOnEchoAdmin: 'Only an admin can play a sound on an Echo.',
+      dlgCancel: 'Cancel',
+      dlgConfirm: 'Continue',
+      dlgClose: 'Close',
+      apiBadBody(status, statusText) {
+        return `The controller answered ${status}${statusText ? ' ' + statusText : ''}`
+             + ' with no readable body.';
+      },
+      apiBadStatus(status) { return `The controller answered ${status}.`; },
       // -- Provisioning wizard: the step tables (both flows) --
       // Resolved through getters at RENDER time, never at module scope: the
       // tables are module-level consts and the language toggle moves under
@@ -1236,6 +1244,14 @@
       cfgTimerSoundOnEchoFailed: 'Das Echo konnte den Klang nicht abspielen.',
       cfgTimerSoundOnEchoAdmin:
         'Nur ein Admin kann einen Klang auf einem Echo abspielen.',
+      dlgCancel: 'Abbrechen',
+      dlgConfirm: 'Weiter',
+      dlgClose: 'Schließen',
+      apiBadBody(status, statusText) {
+        return `Der Controller hat mit ${status}${statusText ? ' ' + statusText : ''} `
+             + 'geantwortet, ohne lesbaren Inhalt.';
+      },
+      apiBadStatus(status) { return `Der Controller hat mit ${status} geantwortet.`; },
       // -- Einrichtungsassistent: die Schritttabellen (beide Abläufe) --
       // Werden über Getter beim RENDERN aufgelöst, nie auf Modulebene: Die
       // Tabellen sind Konstanten auf Modulebene, und die Sprachumschaltung

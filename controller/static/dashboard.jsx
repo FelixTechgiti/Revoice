@@ -126,6 +126,36 @@ function ingressWebSocketUrl(path) {
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 
+// Every JSON response, read so that a FAILURE can always be described.
+//
+// `await r.json()` throws on a body that is not JSON — an ingress 502, a
+// gateway timeout, an aiohttp 500 — and the SyntaxError it throws carries no
+// `error` field, so every handler fell through to its own fallback string.
+// That is how `Release check failed` reached a person while the controller's
+// own answer named the cause (#455): the page could not read what it was
+// told. A status is always available, so the reason never has to be a guess.
+async function _apiBody(r) {
+  let data;
+  try {
+    data = await r.json();
+  } catch (e) {
+    if (r.ok) return {};
+    throw { code: 'bad_response', status: r.status,
+            error: t('apiBadBody')(r.status, r.statusText || '') };
+  }
+  if (!r.ok) {
+    // A JSON body with no `error` is still unreadable to a caller that shows
+    // one, so give it the status rather than nothing.
+    if (!data || typeof data !== 'object' || !data.error) {
+      throw { code: (data && data.code) || 'bad_response', status: r.status,
+              error: t('apiBadStatus')(r.status) };
+    }
+    throw data;
+  }
+  return data;
+}
+
+
 const API = {
   token: null,
   role: null,
@@ -160,33 +190,25 @@ const API = {
   async get(path) {
     const r = await fetch(ingressPath(path), { headers: this.headers() });
     if (r.status === 401) { API.unauthorized(); throw { code: 'not_authenticated', status: 401 }; }
-    const data = await r.json();
-    if (!r.ok) throw data;
-    return data;
+    return _apiBody(r);
   },
 
   async post(path, body) {
     const r = await fetch(ingressPath(path), { method: 'POST', headers: this.headers(), body: JSON.stringify(body) });
     if (r.status === 401) { API.unauthorized(); throw { code: 'not_authenticated', status: 401 }; }
-    const data = await r.json();
-    if (!r.ok) throw data;
-    return data;
+    return _apiBody(r);
   },
 
   async patch(path, body) {
     const r = await fetch(ingressPath(path), { method: 'PATCH', headers: this.headers(), body: JSON.stringify(body) });
     if (r.status === 401) { API.unauthorized(); throw { code: 'not_authenticated', status: 401 }; }
-    const data = await r.json();
-    if (!r.ok) throw data;
-    return data;
+    return _apiBody(r);
   },
 
   async del(path) {
     const r = await fetch(ingressPath(path), { method: 'DELETE', headers: this.headers() });
     if (r.status === 401) { API.unauthorized(); throw { code: 'not_authenticated', status: 401 }; }
-    const data = await r.json();
-    if (!r.ok) throw data;
-    return data;
+    return _apiBody(r);
   },
 
   // Binary GET. Sessions are Bearer-header-only (no cookie is ever set), so
@@ -213,9 +235,7 @@ const API = {
     form.append(fieldName, file);
     const r = await fetch(ingressPath(path), { method: 'POST', headers: h, body: form });
     if (r.status === 401) { API.unauthorized(); throw { code: 'not_authenticated', status: 401 }; }
-    const data = await r.json();
-    if (!r.ok) throw data;
-    return data;
+    return _apiBody(r);
   },
 };
 
@@ -407,6 +427,126 @@ const _logSubs = new Set();
 function subscribeDeviceLog(fn) { _logSubs.add(fn); return () => _logSubs.delete(fn); }
 function _emitDeviceLog(deviceId, entry) {
   _logSubs.forEach(fn => { try { fn(deviceId, entry); } catch (e) { console.error(e); } });
+}
+
+
+// ── Dialogs the browser cannot switch off (#456) ────────────────────────
+//
+// `window.confirm` is SUPPRESSIBLE. After a page has put up one dialog the
+// browser offers "prevent this page from creating additional dialogs", and
+// from then on every confirm returns FALSE — which the calling code cannot
+// tell apart from somebody pressing Cancel. The emOS update button was dead
+// for exactly that reason: an earlier `alert('Release check failed')` armed
+// the suppression, the confirm in front of the update answered no, nothing
+// was sent, nothing was logged, and the only symptom was a button that did
+// nothing. A silent refusal is the safer direction for an irreversible
+// action and the worst possible thing to SAY about it.
+//
+// So the asking happens in the page. Module-level with a subscriber set,
+// rather than a context: the callers are scattered over fifteen thousand
+// lines and threading a provider through every panel would be a larger
+// change than the fault deserves — the same shape `_logSubs` above uses.
+const _dialogSubs = new Set();
+let _dialogSeq = 0;
+
+function _subscribeDialogs(fn) {
+  _dialogSubs.add(fn);
+  return () => _dialogSubs.delete(fn);
+}
+
+function _ask(req) {
+  return new Promise(resolve => {
+    if (!_dialogSubs.size) {
+      // No host mounted. Falling back to the native dialog keeps the action
+      // REACHABLE, suppressible or not — a promise nobody resolves is the
+      // button hanging for good, which is the fault this replaced.
+      const text = [req.title, req.body].filter(Boolean).join('\n\n');
+      resolve(req.kind === 'confirm' ? window.confirm(text)
+                                     : (window.alert(text), true));
+      return;
+    }
+    const full = { ...req, id: ++_dialogSeq, resolve };
+    _dialogSubs.forEach(fn => { try { fn(full); } catch (e) { console.error(e); } });
+  });
+}
+
+/** Ask before something irreversible. Resolves true only on a real yes. */
+function askConfirm({ title, body, confirmLabel, danger }) {
+  return _ask({ kind: 'confirm', title, body, confirmLabel, danger });
+}
+
+/**
+ * Tell the person something, in the page rather than through an alert().
+ *
+ * Takes a bare string as well as an object, because that is the shape the
+ * twenty-two call sites this replaced already had — rewriting each one into
+ * a title and a body would have been twenty-two chances to change what it
+ * says while fixing how it is shown.
+ */
+function showNotice(opts) {
+  const o = typeof opts === 'string' ? { body: opts } : (opts || {});
+  return _ask({ kind: 'notice', title: o.title, body: o.body,
+                danger: o.danger !== false });
+}
+
+// Rendered once, by App. Shows one request at a time and queues the rest:
+// two dialogs at once is how a person answers the wrong question.
+function DialogHost() {
+  const [queue, setQueue] = useState([]);
+  useEffect(() => _subscribeDialogs(req => setQueue(q => [...q, req])), []);
+
+  const req = queue[0];
+  const close = useCallback(answer => {
+    setQueue(q => q.slice(1));
+    try { req && req.resolve(answer); } catch (e) { console.error(e); }
+  }, [req]);
+
+  useEffect(() => {
+    if (!req) return undefined;
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); close(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); close(true); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [req, close]);
+
+  if (!req) return null;
+  const notice = req.kind === 'notice';
+  return (
+    /* The backdrop stays a plain div and Escape is its keyboard path, which
+       is this dashboard's rule for a surface whose only job is to be behind
+       something. A click on it is a Cancel, never a yes. */
+    <div style={{ position: 'fixed', inset: 0, background: 'var(--scrim)', display: 'flex',
+      alignItems: 'center', justifyContent: 'center', zIndex: 200,
+      backdropFilter: 'blur(8px)', padding: 'var(--space-10)' }}
+      onClick={e => e.target === e.currentTarget && close(false)}>
+      <div className="em-panel" role="dialog" aria-modal="true"
+        style={{ width: 'min(520px,100%)', display: 'flex', flexDirection: 'column',
+          gap: 'var(--space-8)', borderRadius: 'var(--radius-dialog)',
+          animation: 'fadeIn 0.15s ease' }}>
+        {!!req.title && (
+          <div style={{ fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-lg)',
+            fontWeight: 600, color: req.danger ? 'var(--error)' : 'var(--text)' }}>
+            {req.title}
+          </div>
+        )}
+        {!!req.body && (
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-md)',
+            color: 'var(--text2)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+            {req.body}
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 'var(--space-5)', justifyContent: 'flex-end',
+          flexWrap: 'wrap' }}>
+          {!notice && <Pill onClick={() => close(false)}>{t('dlgCancel')}</Pill>}
+          <Pill accent={!req.danger} danger={!!req.danger} onClick={() => close(true)}>
+            {req.confirmLabel || (notice ? t('dlgClose') : t('dlgConfirm'))}
+          </Pill>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 // Volume as a percentage, from the 0.0–1.0 float the API reports.
@@ -1560,7 +1700,8 @@ function WakeSampleReview({ deviceId, isAdmin, keep }) {
     } catch {}
   };
   const remove = async sample => {
-    if (!window.confirm('Delete this saved wake sample?')) return;
+    if (!await askConfirm({ title: 'Delete this saved wake sample?',
+                            confirmLabel: t('cfgTimerSoundDelete'), danger: true })) return;
     try {
       await API.del(`/api/devices/${deviceId}/wake-samples/${sample.id}`);
       setSamples(rows => rows.filter(row => row.id !== sample.id));
@@ -2186,7 +2327,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
       const rel = await API.post('/api/releases/check', {});
       setRelease(rel);
     } catch(e) {
-      alert(e.error || 'Release check failed');
+      showNotice(e.error || 'Release check failed');
     }
     setCheckingRelease(false);
   }
@@ -2235,7 +2376,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
           use_global_config: res.use_global_config,
         });
       }
-    } catch(e) { alert(e.error || 'Failed to push config'); }
+    } catch(e) { showNotice(e.error || 'Failed to push config'); }
     setSaving(false);
   }
 
@@ -2246,7 +2387,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
     setPairing(true);
     try {
       await API.post(`/api/devices/${device.device_id}/pair`, {});
-    } catch(e) { alert(e.error || 'Pairing failed'); }
+    } catch(e) { showNotice(e.error || 'Pairing failed'); }
     setTimeout(() => setPairing(false), 15000);
   }
 
@@ -2282,11 +2423,11 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
     try {
       const r = await API.post(
         `/api/devices/${device.device_id}/net_diag`, {});
-      alert(r.empty
+      showNotice(r.empty
         ? 'The device did not answer. Nothing can be concluded from that — try again.'
         : 'Collected. See the Logs tab for the result.');
     } catch(e) {
-      alert(e.error || 'Inbound reachability check failed');
+      showNotice(e.error || 'Inbound reachability check failed');
     }
     setDiagBusy(false);
   }
@@ -2325,10 +2466,10 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
     setFetchingSup(true);
     try {
       const r = await API.post(`/api/devices/${device.device_id}/supervisor_log`, {});
-      if (r.empty) alert('No supervisor log on the device yet.');
+      if (r.empty) showNotice('No supervisor log on the device yet.');
       const logs = await API.get(`/api/devices/${device.device_id}/logs?limit=50`);
       setLogs(logs);
-    } catch(e) { alert(e.error || 'Could not fetch the supervisor log'); }
+    } catch(e) { showNotice(e.error || 'Could not fetch the supervisor log'); }
     setFetchingSup(false);
   }
 
@@ -2341,9 +2482,9 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
     setDebloating(true);
     try {
       await API.post(`/api/devices/${device.device_id}/debloat`, {});
-      alert('Debloat re-applied. Newly hidden packages stop at the next device reboot — '
+      showNotice('Debloat re-applied. Newly hidden packages stop at the next device reboot — '
             + 'watch the device log for details.');
-    } catch(e) { alert(e.error || 'Debloat failed'); }
+    } catch(e) { showNotice(e.error || 'Debloat failed'); }
     setTimeout(() => setDebloating(false), 8000);
   }
 
@@ -2368,13 +2509,18 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
     // (`em_netflash.preview`), not re-derived here — the same posture as the
     // debloat button, and for a write where disagreeing would be worse.
     if (!emosOffered) return;
-    if (!confirm(S().emosConfirm(emos.current || t('emosUnknown'), emos.latest))) return;
+    // No separate title: emosConfirm already opens with the question, and
+    // a heading invented beside it would be a second, shorter version of
+    // the same sentence for somebody about to rewrite a boot partition.
+    if (!await askConfirm({
+        body: S().emosConfirm(emos.current || t('emosUnknown'), emos.latest),
+        danger: true })) return;
     setEmosBusy(true);
     try {
       await API.post(`/api/devices/${device.device_id}/emos_reflash`, {});
-      alert(t('emosStarted'));
+      showNotice(t('emosStarted'));
     } catch (e) {
-      alert(e.error || t('emosFailed'));
+      showNotice(e.error || t('emosFailed'));
       setEmosBusy(false);
       return;
     }
@@ -2558,7 +2704,9 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
       // real repair for a corrupt slot, so it is a question and not a wall.
       let force = false;
       if (up.version && up.version === device.firmware_ver) {
-        if (!confirm(`${device.label || device.device_id} is already running ${up.version}.\n\nInstall it again anyway?`)) {
+        if (!await askConfirm({
+            title: `${device.label || device.device_id} is already running ${up.version}.`,
+            body: 'Install it again anyway?', danger: true })) {
           setPushLog(l => [...l, 'Cancelled — device already running this build.']);
           setPushing(false);
           return;
@@ -2573,7 +2721,9 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
       } catch (e) {
         // The server refuses a downgrade without force; ask, as for a re-flash.
         if (e.error !== 'ahead_of_release') throw e;
-        if (!confirm(`${device.label || device.device_id} runs ${device.firmware_ver}, newer than ${up.version}.\n\nDowngrade it anyway?`)) {
+        if (!await askConfirm({
+            title: `${device.label || device.device_id} runs ${device.firmware_ver}, newer than ${up.version}.`,
+            body: 'Downgrade it anyway?', danger: true })) {
           setPushLog(l => [...l, 'Cancelled — device runs a newer build.']);
           setPushing(false);
           return;
@@ -2668,9 +2818,12 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
   // minutes and the server bounds the wait itself.
   async function doEmosUpdate(file) {
     const name = device.label || device.device_id;
-    if (!confirm(`Update emOS on ${name}?\n\nThe Echo restarts and is offline for about a minute. `
-        + `Keep it powered while the update runs: a power cut while the boot partition `
-        + `is being written (about a second) leaves it needing TWRP and a USB cable.`)) return;
+    if (!await askConfirm({
+        title: `Update emOS on ${name}?`,
+        body: 'The Echo restarts and is offline for about a minute. Keep it powered '
+            + 'while the update runs: a power cut while the boot partition is being '
+            + 'written (about a second) leaves it needing TWRP and a USB cable.',
+        danger: true })) return;
     setEmosUpdBusy(true);
     setPushLog([file ? `Uploading ${file.name}…` : 'Starting emOS update…']);
     try {
@@ -2715,7 +2868,10 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
 
   async function doRollback() {
     const name = device.label || device.device_id;
-    if (!confirm(`Roll ${name} back to ${device.firmware_previous}?\n\nThe Echo restarts on that version and is offline for about a minute.`)) return;
+    if (!await askConfirm({
+        title: `Roll ${name} back to ${device.firmware_previous}?`,
+        body: 'The Echo restarts on that version and is offline for about a minute.',
+        danger: true })) return;
     setPushing(true); setPushLog([`Rolling back to ${device.firmware_previous}…`]);
     try {
       await API.post(`/api/devices/${device.device_id}/rollback`, {});
@@ -2727,19 +2883,19 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
   }
 
   async function doApprove() {
-    if (!approveLabel.trim()) { alert('Please enter a label'); return; }
+    if (!approveLabel.trim()) { showNotice('Please enter a label'); return; }
     setApproving(true);
     try {
       await API.post(`/api/devices/${device.device_id}/approve`, { label: approveLabel });
       onApprove();
       onClose();
-    } catch(e) { alert(e.error || 'Approval failed'); }
+    } catch(e) { showNotice(e.error || 'Approval failed'); }
     setApproving(false);
   }
 
   async function doRename() {
     const trimmed = renameValue.trim();
-    if (!trimmed) { alert('Label cannot be empty'); return; }
+    if (!trimmed) { showNotice('Label cannot be empty'); return; }
     if (trimmed === device.label) { setRenaming(false); return; }
     setRenameSaving(true);
     try {
@@ -2750,7 +2906,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
       await API.patch(`/api/devices/${device.device_id}`, { label: trimmed });
       setRenaming(false);
     } catch(e) {
-      alert(e.error || 'Rename failed');
+      showNotice(e.error || 'Rename failed');
     }
     setRenameSaving(false);
   }
@@ -2764,7 +2920,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
       await API.del(`/api/devices/${device.device_id}`);
       onClose();
     } catch(e) {
-      alert(e.error || 'Delete failed');
+      showNotice(e.error || 'Delete failed');
       setDeleting(false);
       setConfirmDelete(false);
     }
@@ -4116,7 +4272,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
                     );
                   })()}
 
-                  {/* The controller's own narration, in place of an alert().
+                  {/* The controller's own narration, in place of an showNotice().
                       Kept after the run so a failure can be read, not just
                       acknowledged and lost. */}
                   {assetLog.length > 0 && (
@@ -10268,7 +10424,8 @@ function ProvisionWizard({ token, onClose, knownDevices }) {
       if (d.refuse) throw new Error(d.refuse);
       if (d.confirm) {
         addLog(d.confirm, 'warn');
-        if (!window.confirm(d.confirm)) {
+        if (!await askConfirm({ title: 'Restore the escrowed boot image?',
+                                body: d.confirm, danger: true })) {
           addLog('Restore cancelled. Nothing has been written.', 'warn');
           return;
         }
@@ -12295,15 +12452,16 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
       const resp = await API.upload('/api/oww_models/upload', file, 'model');
       await loadCustomModels();
       if (resp.model?.path) set('owwModel', resp.model.path);
-    } catch (e) { alert(e.error || t('cfgUploadFailed')); }
+    } catch (e) { showNotice(e.error || t('cfgUploadFailed')); }
   }
 
   async function deleteWakeModel(m) {
-    if (!confirm(`Delete wake model "${m.name}"?`)) return;
+    if (!await askConfirm({ title: `Delete wake model "${m.name}"?`,
+                            confirmLabel: t('cfgTimerSoundDelete'), danger: true })) return;
     try {
       await API.del(`/api/oww_models/${encodeURIComponent(m.file)}`);
       await loadCustomModels();
-    } catch (e) { alert(e.error || t('cfgDeleteFailed')); }
+    } catch (e) { showNotice(e.error || t('cfgDeleteFailed')); }
   }
 
   // A selected custom model that no longer exists on disk (or a bare-metal
@@ -13035,12 +13193,14 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
               selected={(config.timerSound || '') === s.value}
               onSelect={() => set('timerSound', s.value)}
               onDelete={async () => {
-                if (!confirm(t('cfgTimerSoundDeleteAsk')(s.file))) return;
+                if (!await askConfirm({ title: t('cfgTimerSoundDeleteAsk')(s.file),
+                                        confirmLabel: t('cfgTimerSoundDelete'),
+                                        danger: true })) return;
                 try {
                   await API.del(`/api/sounds/${encodeURIComponent(s.file)}`);
                   if ((config.timerSound || '') === s.value) set('timerSound', '');
                   await reloadTimerSounds();
-                } catch (e) { alert(e.error || t('cfgDeleteFailed')); }
+                } catch (e) { showNotice(e.error || t('cfgDeleteFailed')); }
               }}/>
           ))}
           {/* A chosen file that is no longer in the store still needs a
@@ -13066,7 +13226,7 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
                     const r = await API.upload('/api/sounds/upload', file, 'sound');
                     await reloadTimerSounds();
                     if (r.sound?.value) set('timerSound', r.sound.value);
-                  } catch (err) { alert(err.error || t('cfgUploadFailed')); }
+                  } catch (err) { showNotice(err.error || t('cfgUploadFailed')); }
                 }}/>
             </label>
             {!!timerSounds.limits && (
@@ -15049,7 +15209,7 @@ function App() {
                   const rel = await API.post('/api/releases/check', {});
                   setRelease(rel);
                 } catch(e) {
-                  alert(e.error || 'Release check failed');
+                  showNotice(e.error || 'Release check failed');
                 }
                 setCheckingRelease(false);
               }}><RefreshIcon/></IconButton>
@@ -15154,6 +15314,9 @@ function App() {
           }
         />
       )}
+
+      {/* Asked in the page, so the browser cannot switch it off (#456). */}
+      <DialogHost/>
     </main>
   );
 }

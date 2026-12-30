@@ -1664,3 +1664,52 @@ whitespace). Stored labels never rewritten.
   gradients, disable transitions, scope to `.em-modal`).
 - Slider for values tuned by ear; NumberField where the number is known,
   stripping non-digits as typed, never rounding.
+
+### Nothing the browser can switch off may gate an action
+
+**`window.confirm` is suppressible, and a suppressed one returns FALSE** —
+which the caller cannot tell from a Cancel. The browser offers "prevent this
+page from creating additional dialogs" after the page's previous dialog, so
+one `alert()` disables every later confirmation. The emOS update button died
+exactly that way: enabled, accent-coloured, and on a click no dialog, no log
+line and no request — the controller's log for that window holds no
+`emos_update` POST at all (#456).
+
+- **Ask in the page** (`askConfirm` → `DialogHost`), never natively. The one
+  documented exception is `_ask`'s fallback for a caller with no host
+  mounted, where a native dialog beats a promise nobody resolves.
+- **And never `alert()` either** (`showNotice`), or the next error re-arms
+  the suppression for whatever native dialog a later change adds back.
+  Fixing only the confirms leaves the trap loaded.
+- `tests/dashboard_dialogs.test.mjs` holds both, and that every `askConfirm`
+  is awaited — an un-awaited one returns a Promise, which is truthy, so
+  `if (!askConfirm(...))` runs the irreversible action unconditionally.
+
+**A failure the page cannot describe is the same fault one layer down.**
+`await r.json()` throws on a body that is not JSON — an ingress 502, a
+gateway timeout — and a SyntaxError carries no `error` field, so every
+handler fell through to its own fallback string. That is how a bare "Release
+check failed" reached somebody while the controller's own answer named the
+cause. One reader (`_apiBody`) for every API response, and a status is
+always available, so the reason is never a guess.
+
+### A stamp written only on success cannot bound a retry rate
+
+`last_update_check` is written when a GitHub poll SUCCEEDS, and
+`cached_firmware` read it to decide whether to refresh. So a run of refusals
+froze the stamp, the cache was permanently overdue, and every
+`/api/system/status` — which an open dashboard polls — spent a request the
+moment `em_ghthrottle`'s gate opened. **Being rate-limited is what produced
+the requests that kept it rate-limited**, measured end to end in the add-on
+log as a poll every two minutes for hours (#455).
+
+`em_releases._due` now needs both: the stored stamp older than the interval,
+AND no ATTEMPT inside it (`_last_attempt_mono`, stamped BEFORE the request,
+because one that raises is still an attempt). The general form is worth more
+than the fix: **a success-only stamp measures outcomes, and a retry budget
+is about attempts.** Look for it wherever a "last X" drives a "should I X
+again".
+
+Related: a 403 is not a failure to REACH GitHub. `em_releases.throttle_hold`
+exposes the gate so the answer can say which it is and when the next check
+can run — the old wording sent people to look at their router.

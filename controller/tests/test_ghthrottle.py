@@ -280,3 +280,149 @@ def test_the_check_button_can_say_it_was_the_rate_limit():
         "release. The dashboard shows its message verbatim in an alert, so "
         "this string is the whole of what the reader gets."
     )
+
+
+# ── what the person who pressed the button is told (#455) ───────────────────
+#
+# The gate above has held every poll off since the first 403, and for a long
+# time nothing above it could ask: `_post_check_release` answered "Could not
+# fetch release from GitHub", which names the wrong thing. GitHub answered.
+# It answered 403, and it said when to come back. Reported from a live
+# install as a bare "Release check failed" dialog with no cause anywhere a
+# user can see — the log had `GitHub API returned 403 for firmware releases`
+# and the log is in the add-on, not in front of the person.
+
+import asyncio  # noqa: E402
+import json  # noqa: E402
+
+pytest.importorskip("aiohttp")
+from aiohttp.test_utils import make_mocked_request  # noqa: E402
+
+import em_releases  # noqa: E402
+import em_routes_updates as uroutes  # noqa: E402
+
+
+def _check(monkeypatch, *, release, hold):
+    async def _fw(force=False):
+        return release
+
+    async def _emos():
+        return None
+
+    monkeypatch.setattr(uroutes.em_releases, "fetch_firmware", _fw)
+    monkeypatch.setattr(uroutes.em_releases, "fetch_emos", _emos)
+    monkeypatch.setattr(uroutes.em_releases, "throttle_hold",
+                        lambda: hold)
+    req = make_mocked_request("POST", "/api/releases/check")
+    resp = asyncio.run(uroutes._post_check_release.__wrapped__(req))
+    return resp.status, json.loads(resp.text)
+
+
+def test_a_throttled_check_says_so_and_says_when(monkeypatch):
+    status, body = _check(monkeypatch, release=None,
+                          hold=(900.0, "GitHub refused with 403"))
+    assert status == 429 and body["code"] == "rate_limited", body
+    assert "rate-limiting" in body["error"]
+    assert "15 minutes" in body["error"], body["error"]
+    assert em_releases.GITHUB_TOKEN_ENV in body["error"], (
+        "the way out of the limit is a token; saying so is the useful half")
+
+
+def test_a_real_failure_is_still_a_real_failure(monkeypatch):
+    """
+    The gate open and no release is GitHub unreachable or answering
+    nonsense, which wants the other sentence. Collapsing the two would make
+    every outage read as rate limiting and send nobody anywhere useful.
+    """
+    status, body = _check(monkeypatch, release=None, hold=(0.0, ""))
+    assert status == 502 and body["code"] == "no_release", body
+
+
+def test_a_successful_check_is_untouched(monkeypatch):
+    status, body = _check(monkeypatch, release={"version": "v9.9.9"},
+                          hold=(0.0, ""))
+    assert status == 200 and body["version"] == "v9.9.9", body
+
+
+@pytest.mark.parametrize("held, want", [
+    (0.4, "about a minute"),     # rounds UP: "in 0 minutes" is not an answer
+    (59.0, "about a minute"),
+    (61.0, "about 2 minutes"),
+    (3600.0, "about 60 minutes"),
+])
+def test_the_wait_is_rounded_up_and_never_reads_as_zero(held, want):
+    assert want in uroutes._rate_limited_text(held, "GitHub refused with 403")
+
+
+def test_the_gate_is_readable_from_outside():
+    """
+    `throttle_hold` is the accessor the route needs; without it the reason
+    lives in a private attribute and the answer above cannot be written.
+    """
+    held, why = em_releases.throttle_hold()
+    assert isinstance(held, float) and isinstance(why, str)
+
+
+# ── the loop that kept the limit alive (#455) ──────────────────────────────
+#
+# `last_update_check` is written only on a SUCCESS, and cached_firmware read
+# it to decide whether to refresh. So once GitHub started refusing, the
+# stamp stopped advancing, the cache was permanently "overdue", and every
+# /api/system/status — which an open dashboard polls — spent a GitHub
+# request the moment the throttle gate opened. Being rate-limited is what
+# produced the requests that kept it rate-limited.
+#
+# Measured from the add-on log: 23:36:34, 23:38:34, 23:40:34, 23:41:34,
+# 23:43:34, 23:45:34, 23:47:33, 23:48:34 — the hold-off, end to end.
+
+HOUR = 3600.0
+
+
+def test_a_failing_poll_still_costs_a_full_interval_before_the_next():
+    """THE regression. A run of failures must not become a request per poll."""
+    # Attempted a minute ago, never succeeded: not due, however stale.
+    assert not em_releases._due(None, HOUR, attempt=1_000_000.0,
+                                now_epoch=2_000_000.0, now_mono=1_000_060.0)
+    # An hour after that attempt it may try again — once.
+    assert em_releases._due(None, HOUR, attempt=1_000_000.0,
+                            now_epoch=2_000_000.0, now_mono=1_003_601.0)
+
+
+def test_a_fresh_process_may_try_once():
+    """No attempt recorded is not 'attempted at time zero'."""
+    assert em_releases._due(None, HOUR, attempt=None,
+                            now_epoch=2_000_000.0, now_mono=50.0)
+
+
+def test_a_recent_success_is_still_what_stops_a_poll():
+    # 1000s ago: inside the hour, so no.
+    assert not em_releases._due("1999000", HOUR, attempt=None,
+                                now_epoch=2_000_000.0, now_mono=50.0)
+    # 10000s ago: past it, so yes.
+    assert em_releases._due("1990000", HOUR, attempt=None,
+                            now_epoch=2_000_000.0, now_mono=50.0)
+
+
+def test_an_unreadable_stamp_is_not_a_licence_to_poll_every_time():
+    """
+    It reads as due — right, once — and the attempt stamp is then what
+    stops the second. Without that pairing a corrupt row is the same
+    unbounded loop in a different costume.
+    """
+    assert em_releases._due("not-a-number", HOUR, attempt=None,
+                            now_epoch=2_000_000.0, now_mono=50.0)
+    assert not em_releases._due("not-a-number", HOUR, attempt=50.0,
+                                now_epoch=2_000_000.0, now_mono=60.0)
+
+
+def test_the_attempt_is_stamped_before_the_request_not_after():
+    """
+    An attempt that raises is still an attempt. Stamping after the call
+    would leave a request that times out costing nothing, which is the
+    expensive failure rather than the cheap one.
+    """
+    import _sources
+    src = _sources.def_source("fetch_firmware")
+    stamp = src.index("_last_attempt_mono = time.monotonic()")
+    poll = src.index("Polling GitHub releases")
+    assert stamp < poll, "the attempt is recorded after the request goes out"
