@@ -1652,9 +1652,23 @@ whitespace). Stored labels never rewritten.
   background then reads near-white on near-white — `--pill-text` exists
   because a plain `.em-pill` in an inset did exactly that, invisible in the
   light theme and shipped. The same trap caught ordinary text: **`.em-inset`
-  is a dark FIELD, not a list row.** A row with a name in it is `.em-panel`;
-  an inset's own background is `var(--surface)`, which FOLLOWS the theme, so
-  in the light theme the box is light and the ink it imposes is not (#452).
+  is a dark FIELD, not a list row.** A row with a name in it is `.em-panel`.
+- **An inset's face is `--field-bg`, the SAME value in both themes** — the
+  console's, because what sits in an inset is already LCD text (the
+  device-state tile writes its name in `state.lcd`, the deploy log's empty
+  line is `--lcd-dim`). It was `var(--surface)`, which follows the theme,
+  and the intent was written down three times against it: the rule above
+  names `.em-inset` among the surfaces that are dark in BOTH themes,
+  `.em-input` sets `color-scheme: dark` with no theme condition, and
+  `--field-line` is a mid grey in both. So every text input on the
+  dashboard rendered at **1.13:1** in the light theme — a typed value read
+  as an empty box — while the dark theme was correct and every contrast
+  test was green (#452). **Where a file states an intent and one line
+  contradicts it, the line is the bug; do not reopen the decision.**
+  `--field-bg` is now among the surfaces `test_text_tokens_meet_4_5_on_
+  dark_surfaces` measures against, which is the hole: it checked the
+  dark-rule tokens against the LCD faces and not against the face the
+  inset actually paints.
 - **A token table passing is not the page passing.** Both faults above were
   measured from the rendered page in headless Chromium, with the whole suite
   green: the contrast tests model the theme blocks and could not see an

@@ -180,10 +180,32 @@ def _dark_rule() -> dict[str, str]:
 
 
 def _dark_surfaces(t: dict[str, str]) -> dict[str, tuple]:
-    out = {k: _rgb(t[f"--{k}"]) for k in ("lcd-face", "lcd-bg", "lcd-deep")}
+    # --field-bg is .em-inset's own face and was NOT in this list, which is
+    # the whole hole: the rule below hands every inset the dark theme's text
+    # tokens, and nothing checked them against the surface the inset
+    # actually paints. It used --surface, which follows the theme, so in the
+    # light theme those tokens sat on near-white — every text input on the
+    # dashboard at 1.13:1 (#452), with this file green throughout.
+    out = {k: _rgb(t[f"--{k}"])
+           for k in ("lcd-face", "lcd-bg", "lcd-deep", "field-bg")}
     for i, stop in enumerate(re.findall(r"#[0-9a-fA-F]{6}", t["--notice-bg"] if "--notice-bg" in t else "")):
         out[f"notice-bg stop {i}"] = _rgb(stop)
     return out
+
+
+def test_the_inset_face_is_the_same_in_both_themes():
+    """
+    An inset is a dark FIELD in both themes — the rule below says so, and
+    `.em-input` sets `color-scheme: dark` with no theme condition. A face
+    that followed the theme would make exactly one of the two right, and
+    the dark-surface tokens above are tuned for the dark one.
+    """
+    light, dark = THEMES["light"]["--field-bg"], THEMES["dark"]["--field-bg"]
+    assert light.lower() == dark.lower(), (
+        f"--field-bg differs by theme ({light} / {dark}); an inset that is "
+        "light in one of them is the 1.13:1 fault again")
+    assert "var(--field-bg)" in HTML.read_text(), (
+        ".em-inset must paint --field-bg, not a token that follows the theme")
 
 
 def test_a_plain_pill_keeps_the_page_themes_ink_inside_a_dark_surface():

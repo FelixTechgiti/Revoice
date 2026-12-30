@@ -84,6 +84,22 @@
       --line-strong: #c9c1b0;
       --field-line:  #777268;
 
+      /* The inset field's face. The SAME value in both themes, because an
+         inset is a dark field in both — the rule further down hands it the
+         dark theme's text tokens, .em-input sets color-scheme: dark
+         unconditionally, and --field-line above is a mid grey tuned for a
+         dark face. It used --surface, which follows the theme, so in the
+         light theme the field was near-white while its ink stayed the dark
+         theme's: every text input on the dashboard rendered at 1.13:1 and a
+         typed value read as an empty box (#452).
+
+         It is the CONSOLE's face rather than a second dark value, because
+         the things inside an inset are already LCD text: the device-state
+         tile writes its name in `state.lcd` with a glow, the deploy log's
+         empty line is --lcd-dim. Two dark faces a shade apart would mean
+         those colours are tuned for one of them. */
+      --field-bg:    var(--console-bg);
+
       /* Text, loudest to quietest. --faint is strokes only. */
       --text:   #1b1a17;
       --text2:  #53504a;
@@ -207,6 +223,7 @@
       --line:        #2c2926;
       --line-strong: #3a3632;
       --field-line:  #7f8b69;
+      --field-bg:    var(--console-bg);
 
       --text:   #f2efe9;
       --text2:  #b8b2a8;
@@ -542,7 +559,7 @@
     /* Inset region: the wizard transcript, the readout strips. A recessed
        surface rather than a lit panel — same job, no gradient. */
     .em-inset {
-      background: var(--surface);
+      background: var(--field-bg);
       border: 1px solid var(--line);
       border-radius: var(--em-inset-radius, 12px);
       padding: var(--em-inset-pad, 14px 18px);
