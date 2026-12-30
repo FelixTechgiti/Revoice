@@ -418,9 +418,17 @@ function deviceState(d) {
 // `lcd` came with the 2026-09-28 upstream sync and is NOT a word: it is what
 // the state's name is drawn in on an LCD readout, held to 4.5:1 there by
 // tests/test_contrast.py. Upstream's `dot` — the simulated LED colour — came
-// with it and is not kept: the two call sites that read it were inside its
-// `Card`, which this fork replaced with a row-based fleet list, so it would
-// be eight literal colours nothing renders.
+// with it and is not kept: it is eight literal colours against this fork's
+// tokens.
+//
+// **Both of those decisions have a call site that has to follow them, and the
+// 2026-12-29 sync proved it.** The state carries `labelKey` rather than a
+// finished string, because a module-scope label freezes the language it was
+// built in; and there is no `dot`. Upstream's `Card` and its status line read
+// `state.label.toUpperCase()` and `${state.dot}` — so the first threw on
+// undefined and took the whole page down with it, and the second rendered a
+// text-shadow of nothing. Every reader goes through stateLabel() and glows in
+// `lcd`, which is the colour the text is already drawn in.
 function stateLabel(state) {
   return state?.labelKey ? t(state.labelKey) : '';
 }
@@ -2729,7 +2737,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-5)' }}>
               <div className="em-on-dark" style={{ background: 'linear-gradient(160deg,var(--lcd-face),var(--lcd-deep))', border: '1px solid var(--lcd-line)', borderRadius: 'var(--radius-md)', padding: '5px 12px', boxShadow: 'inset 0 1px 3px rgba(0,0,0,0.5)' }}>
-                <span style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-md)', color: state.lcd, textShadow: `0 0 8px color-mix(in srgb, ${state.dot} 53%, transparent)`, letterSpacing: 'var(--tracking-text)' }}>{state.label.toUpperCase()}</span>
+                <span style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-md)', color: state.lcd, textShadow: `0 0 8px color-mix(in srgb, ${state.lcd} 53%, transparent)`, letterSpacing: 'var(--tracking-text)' }}>{stateLabel(state).toUpperCase()}</span>
               </div>
               {isAdmin && device.approved && device.connected && !confirmDelete && (
                 <span title={!device.identifyRingCapable ? 'This firmware cannot flash its ring on request'
@@ -4148,7 +4156,7 @@ function Card({ device, onClick }) {
             collide left cards in one row with footers of different heights.
             So the IP always has its own line. */}
         <div className="em-inset" style={{ '--em-inset-radius':'var(--radius-md)', '--em-inset-pad':'var(--space-4) var(--space-6)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 'var(--space-2)' }}>
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-md)', color: state.lcd, letterSpacing: 'var(--tracking-label)', textShadow: `0 0 8px color-mix(in srgb, ${state.dot} 53%, transparent)`, whiteSpace: 'nowrap' }}>{state.label.toUpperCase()}</span>
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-md)', color: state.lcd, letterSpacing: 'var(--tracking-label)', textShadow: `0 0 8px color-mix(in srgb, ${state.lcd} 53%, transparent)`, whiteSpace: 'nowrap' }}>{stateLabel(state).toUpperCase()}</span>
           {(() => {
             const ip = device.ip && device.ip !== '127.0.0.1' ? device.ip : null;
             return (

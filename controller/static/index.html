@@ -6,8 +6,12 @@
   <title>Revoice Device Management</title>
   <link rel="icon" type="image/svg+xml" href="static/favicon.svg" />
   <style>
-    @font-face { font-family: 'Instrument Sans'; font-weight: 400 600; src: url('static/vendor/fonts/instrument-sans.woff2') format('woff2'); }
-    @font-face { font-family: 'IBM Plex Mono'; font-weight: 400; src: url('static/vendor/fonts/plex-mono-400.woff2') format('woff2'); }
+    <!-- Every src names a file controller/Dockerfile downloads; see
+         dashboard.html for what happens when the two drift apart. -->
+    @font-face { font-family: 'DM Sans'; font-weight: 400 600; src: url('static/vendor/fonts/dm-sans.woff2') format('woff2'); }
+    @font-face { font-family: 'DM Mono'; font-weight: 400; src: url('static/vendor/fonts/dm-mono-400.woff2') format('woff2'); }
+    @font-face { font-family: 'Instrument Sans'; font-weight: 400 600; src: url('static/vendor/fonts/dm-sans.woff2') format('woff2'); }
+    @font-face { font-family: 'IBM Plex Mono'; font-weight: 400; src: url('static/vendor/fonts/dm-mono-400.woff2') format('woff2'); }
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     /* The landing page carries its OWN tokens rather than sharing
@@ -384,14 +388,34 @@
       <span>ice</span>
     </div>
 
-    <h1 class="title">EchoMuse</h1>
+    <h1 class="title">Revoice</h1>
     <div class="subtitle">Device Management</div>
 
-    <div class="lcd">
-      <div class="lcd-label">Controller</div>
-      <div class="lcd-value" id="lcd-status">
-        <span style="color:#3a4a30">Connecting…</span>
-      </div>
+    <!-- The language segment sits with the mark rather than in a corner: on
+         this page it is the only preference there is, and somebody who cannot
+         read the form cannot find a control described in words they cannot
+         read.
+
+         Its absence is not cosmetic. The script below does
+         `langBox.appendChild(...)` unconditionally, so a missing #lang throws
+         before paintLabels() and setStatus() ever run — the page then sits on
+         "Connecting…" for ever and never reaches the dashboard. That is what
+         the 2026-12-29 sync left behind: upstream's markup, this tree's
+         script. The headless walk caught it as a device tile that never
+         rendered, two steps downstream of the real fault. -->
+    <div class="langrow">
+      <div class="lang" id="lang"></div>
+    </div>
+
+    <!-- The status strip, and it is the script's `strip`/`stripText`. The
+         2026-12-29 sync left upstream's `.lcd` block here instead: no rule in
+         this file styles .lcd, nothing reads #lcd-status, and setStatus()
+         threw on a null before the page could ever decide where to send the
+         visitor. The classes below are the ones .status--warn / .status--error
+         reach for a few hundred lines up. -->
+    <div class="status" id="status">
+      <span class="status__dot"></span>
+      <span class="status__text" id="status-text"></span>
     </div>
 
     <form id="form-setup" autocomplete="off">
@@ -533,7 +557,7 @@
       switch (code) {
         case 'expired':   return 'That sign-in expired. Please try again.';
         case 'denied':    return 'The identity provider declined the sign-in.';
-        case 'no_access': return 'Your account is not in a group allowed to use EchoMuse.';
+        case 'no_access': return 'Your account is not in a group allowed to use Revoice.';
         default:          return 'Single sign-on failed. Please try again.';
       }
     }

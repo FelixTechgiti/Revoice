@@ -19,12 +19,18 @@
        dashboard.jsx name them, and re-typing those is the work of the
        panes that follow rather than a prerequisite for the typeface
        changing. The aliases retire with the last call site. */
-    @font-face { font-family: 'Instrument Sans'; font-weight: 400 600; src: url('static/vendor/fonts/instrument-sans.woff2') format('woff2'); }
-    @font-face { font-family: 'IBM Plex Mono'; font-weight: 400; src: url('static/vendor/fonts/plex-mono-400.woff2') format('woff2'); }
-    @font-face { font-family: 'IBM Plex Mono'; font-weight: 500; src: url('static/vendor/fonts/plex-mono-500.woff2') format('woff2'); }
-    @font-face { font-family: 'DM Sans'; font-weight: 400 600; src: url('static/vendor/fonts/instrument-sans.woff2') format('woff2'); }
-    @font-face { font-family: 'DM Mono'; font-weight: 400; src: url('static/vendor/fonts/plex-mono-400.woff2') format('woff2'); }
-    @font-face { font-family: 'DM Mono'; font-weight: 500; src: url('static/vendor/fonts/plex-mono-500.woff2') format('woff2'); }
+    @font-face { font-family: 'DM Sans'; font-weight: 400 600; src: url('static/vendor/fonts/dm-sans.woff2') format('woff2'); }
+    @font-face { font-family: 'DM Mono'; font-weight: 400; src: url('static/vendor/fonts/dm-mono-400.woff2') format('woff2'); }
+    @font-face { font-family: 'DM Mono'; font-weight: 500; src: url('static/vendor/fonts/dm-mono-500.woff2') format('woff2'); }
+    /* The two old names, mapped onto the same files. Every src here names a
+       file controller/Dockerfile actually downloads: the 2026-12-29 sync took
+       upstream's Dockerfile, which fetches the DM pair, and kept this tree's
+       instrument-sans/plex-mono filenames — so in the image every face 404'd
+       and the whole dashboard fell back to the system font. The pair is
+       coupled and has to be read together. */
+    @font-face { font-family: 'Instrument Sans'; font-weight: 400 600; src: url('static/vendor/fonts/dm-sans.woff2') format('woff2'); }
+    @font-face { font-family: 'IBM Plex Mono'; font-weight: 400; src: url('static/vendor/fonts/dm-mono-400.woff2') format('woff2'); }
+    @font-face { font-family: 'IBM Plex Mono'; font-weight: 500; src: url('static/vendor/fonts/dm-mono-500.woff2') format('woff2'); }
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     /* ── Tokens ───────────────────────────────────────────────────────
        Every colour the dashboard chrome uses.
