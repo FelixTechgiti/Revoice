@@ -2,6 +2,27 @@
 
 ## 2.81.0-fx.1
 
+### ⚠ Das reparierst du mit diesem Update: das Dashboard wollte ein Passwort
+
+**Wer 2.80.0-fx.1 als Add-on eingespielt hat, wurde aus dem Dashboard
+ausgesperrt** — es verlangte plötzlich Benutzername und Passwort für ein
+Konto, das es nie gegeben hat. Ein Add-on-Benutzer meldet sich über Home
+Assistant an und hat gar kein Passwort.
+
+Ursache: der grosse Upstream-Sync hat den Schalter, der dem Controller sagt
+"du läufst als Add-on", in ein anderes Modul verschoben und dabei den Namen
+der Umgebungsvariablen mitgenommen. Das Add-on setzte den einen Namen, der
+Controller las den anderen. Damit galt jede Anmeldung über Home Assistant
+als nicht vertrauenswürdig.
+
+Beide Namen werden jetzt gelesen, und ein Test hält Add-on und Code
+zusammen. Nach dem Update ist das Dashboard sofort wieder offen; es ist
+nichts nachzuholen und nichts einzurichten.
+
+Dieselbe Verschiebung hatte auch die Anmeldeseite zerrissen: eine grosse
+Zeichnung des Echo ohne Gestaltung und ein übriggebliebenes "ice" daneben.
+Auch das ist repariert.
+
 ### Timer und Durchsage teilen sich jetzt den Lautsprecher
 
 **Eine Automation, die "dein Timer ist fertig" ansagt, hat den Gong bisher
