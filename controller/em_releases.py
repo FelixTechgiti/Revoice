@@ -17,6 +17,8 @@ import logging
 import time
 from typing import Optional
 
+import os
+
 import aiohttp
 
 import em_db as db
@@ -99,7 +101,7 @@ async def _github_releases(repo: str, what: str) -> Optional[list]:
                     repo=repo, per_page=RELEASES_PER_PAGE, page=page)
                 async with session.get(
                     url,
-                    headers={"Accept": "application/vnd.github.v3+json"},
+                    headers=github_headers("application/vnd.github.v3+json"),
                     timeout=aiohttp.ClientTimeout(total=10),
                 ) as resp:
                     if resp.status != 200:
@@ -143,6 +145,36 @@ RELEASE_CACHE_TTL = 60  # seconds
 # bedeuten und warum ein 403 OHNE Header auch eine Drossel ist, steht in
 # em_ghthrottle.
 _gh_gate = em_ghthrottle.Gate()
+
+
+# Anonymous GitHub allows 60 requests an hour PER ADDRESS, and this process
+# spends them on four separate questions (firmware, emOS, the endpoint
+# binaries and the controller's own tags), several of which a single visit to
+# the Updates tab asks at once. A household behind one address runs out, and
+# then every one of them answers "could not fetch", which the dashboard shows
+# as a failed release check and the emOS panel as a version it cannot read —
+# "unknown", beside an installed version, which reads as nothing to install.
+# Reported from a running fleet on 2026-12-30 with every poll held off 900s.
+#
+# A token takes the same requests to 5,000 an hour. It needs no scopes at all
+# for public repositories: a fine-grained token with no permissions still
+# authenticates, which is what the rate limit is keyed on. The option is empty
+# by default, because a controller that works without credentials should not
+# ask for one, and em_ghthrottle still backs off when a token is not enough.
+#
+# ONE function for all four call sites. The old shape — a headers dict typed
+# out beside each request — is how a credential gets added to three of four
+# places, and the fourth is the one that fails at the end of the hour.
+GITHUB_TOKEN_ENV = "EM_GITHUB_TOKEN"
+
+
+def github_headers(accept: str = "application/vnd.github+json") -> dict:
+    """The headers every GitHub request of this process sends."""
+    headers = {"Accept": accept}
+    token = (os.environ.get(GITHUB_TOKEN_ENV) or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 # github.com answers an asset download with a 302 whose Content-Security-Policy
@@ -412,7 +444,7 @@ async def fetch_controller(force: bool = False) -> Optional[dict]:
         return _controller_cache or None
     repo = await loop.run_in_executor(
         None, db.get_config, "github_repo", DEFAULT_GITHUB_REPO)
-    headers = {"Accept": "application/vnd.github+json"}
+    headers = github_headers()
     timeout = aiohttp.ClientTimeout(total=10)
 
     try:

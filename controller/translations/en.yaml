@@ -71,6 +71,16 @@ configuration:
       the dashboard's own request log. Each name overrides the level set
       above it, so this can both add detail to one area and quiet another.
       Leave empty unless you are narrowing down a specific fault.
+  github_token:
+    name: GitHub token
+    description: >-
+      Optional. Without one, the checks for new firmware, emOS and
+      endpoint binaries are anonymous, and GitHub allows 60 requests an
+      hour for your whole network. Running out makes every check report
+      a failure, which looks like there being nothing to install. A
+      fine-grained token with NO permissions at all is enough, because
+      all it has to do is identify the request; it raises the budget to
+      5,000 an hour. Leave empty unless you see release checks failing.
   extra_ca_cert:
     name: Private CA certificate
     description: >-
