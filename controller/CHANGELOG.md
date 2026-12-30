@@ -56,7 +56,7 @@ geschrieben wird. Er hielt nur die Seite an; geschrieben wurde weiter.
 
 ### Was dieses Release nicht allein kann
 
-Das neue WLAN vom Handy braucht Firmware 2.72.0-fx.1 und emOS 0.11.0-fx.1 auf
+Das neue WLAN vom Handy braucht Firmware 2.72.0-fx.1 und emOS 0.11.1-fx.1 auf
 dem Echo. Der Controller liefert dafür nur die Anleitung mit.
 
 ## 2.80.0-fx.1

@@ -1,6 +1,10 @@
 # emOS changelog
 
-## 0.11.0-fx.1
+## 0.11.1-fx.1
+
+Inhaltlich 0.11.0-fx.1. Diese Nummer ist vergeben und nie veröffentlicht
+worden: der Release-Lauf hat seine eigenen Prüfwerkzeuge aus dem falschen
+Verzeichnis gestartet, und ein Tag wird nie neu geschnitten.
 
 ### Ein Echo ohne WLAN startet jetzt trotzdem
 

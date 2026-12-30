@@ -26,7 +26,7 @@ dann zehn Minuten lang die WLAN-Einrichtung an — der Ring pulst langsam blau
 statt orange — und ein kurzer Druck lässt das Handy herein. Auf einem Echo mit
 Netz, aber ohne Controller, koppelt dieselbe Geste weiterhin.
 
-Das braucht emOS 0.11.0-fx.1 auf dem Echo: ältere Stände starten die Firmware
+Das braucht emOS 0.11.1-fx.1 auf dem Echo: ältere Stände starten die Firmware
 gar nicht erst, wenn das WLAN fehlt. Die Anleitung steht unter "Give an Echo
 new WiFi from your phone" in `docs/fixing-problems.md`.
 

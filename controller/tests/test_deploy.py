@@ -3065,7 +3065,15 @@ def test_the_emos_release_workflow_asserts_what_it_publishes():
     # stale, which is the mistake the workflow's own comment records: it said
     # "all four of them" while the tree held six and the job ran four.
     assert "ringsim --check" in wf, "the release must run the ring simulator"
-    assert "for c in emos/init/*check.c" in wf, (
+    # The glob, from emos/init. A tool there may read a file beside it —
+    # dhcpcheck opens `init.c` — so the directory is half of what makes the
+    # loop work: run from the repository root it reported a fault in the DHCP
+    # client that was really a working directory, and emos-v0.11.0-fx.1 was
+    # tagged with nothing published (2026-12-30).
+    assert "working-directory: emos/init" in wf, (
+        "the off-target checks must run from emos/init, where a check that "
+        "reads a file of its own can find it")
+    assert "for c in *check.c" in wf, (
         "the release must run EVERY off-target check in the directory, not a "
         "list of them")
     found = sorted(p.stem for p in (CONTROLLER.parent / "emos" / "init").glob("*check.c"))
