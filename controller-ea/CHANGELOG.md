@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.82.0-fx.1
+
+### Die Flottenansicht ist wieder da
+
+**Nach 2.80.0-fx.1 sah das Dashboard wieder aus wie vor dem Redesign.** Der
+grosse Upstream-Sync hatte die Startseite auf das alte Kachelraster
+zurückgesetzt und dabei mehr mitgenommen als die Optik.
+
+Zurück sind: die Zeilen mit festen Spalten, in denen sich eine Spalte über
+die ganze Flotte herunterlesen lässt; der Satz oben, der sagt, was gerade
+los ist; der Umschalter auf die dichte Ansicht; die Seitenleiste mit „Läuft
+gerade" und der Firmware; der Sprachumschalter; und die Wortmarke, deren
+„o" der Ring ist.
+
+### Die Liste sagt wieder, welcher Echo hinterherhinkt
+
+**Das ist der Teil, der mehr als Optik war.** Die Marke neben der
+Firmware-Version — ein Pfeil für „Update wartet", ein Fragezeichen für
+„konnte nicht gelesen werden" — hing an genau diesen Zeilen. Ohne sie war
+ein wartendes emOS- oder Firmware-Update nur zu sehen, wenn man jedes Gerät
+einzeln öffnete und auf Updates klickte.
+
+Dahinter steckte noch ein zweiter Ausfall: der Controller hat die
+Update-Stände seit dem Sync gar nicht mehr berechnet. Die Marke wäre also
+auch mit zurückgeholten Zeilen leer geblieben. Beides ist behoben, und drei
+Tests halten jetzt fest, dass die Rechnung überhaupt jemand aufruft.
+
+### Der Release-Check scheitert nicht mehr, nur weil zu oft gefragt wurde
+
+Ohne Zugangsdaten erlaubt GitHub 60 Anfragen je Stunde — **für dein ganzes
+Heimnetz zusammen**. Revoice stellt bei jedem Blick auf Updates vier davon:
+Firmware, emOS, die Streaming-Programme und die eigene Version. Ein paarmal
+den Updates-Tab geöffnet, und es ist aufgebraucht; danach scheitert jede
+Prüfung, und die emOS-Zeile nennt neben der installierten Version eine
+neueste von „unbekannt". Das liest sich wie „es gibt nichts".
+
+Unter Konfiguration gibt es jetzt das Feld **GitHub token**. Ein fein
+granulierter Token **ohne jede Berechtigung** genügt — er muss die Anfrage
+nur ausweisen — und hebt das Limit auf 5000 je Stunde. Leer lassen, solange
+nichts scheitert. Das Feld ist maskiert, und der Token steht in keinem
+Support-Bundle. Die Anleitung steht in `docs/fixing-problems.md` unter „The
+update check says it failed".
+
 ## 2.81.0-fx.1
 
 ### ⚠ Das reparierst du mit diesem Update: das Dashboard wollte ein Passwort
