@@ -2,6 +2,45 @@
 
 ## 2.80.0-fx.1
 
+### Achtzehn Wochen Upstream auf einmal: 391 Commits
+
+**Dieses Release holt den Upstream-Stand vom 29.12.2026 nach.** Was im
+Controller steckt, wirkt sofort nach dem Update. Alles, was auf dem Echo
+selbst läuft — Ring, Mikrofon, Sendspin, die Wakeword-Erkennung auf dem
+Gerät — braucht zusätzlich ein Firmware-Release, und das steht noch aus.
+
+Was du im Controller merkst:
+
+- **Zwei Wakewords pro Echo.** Unter Konfiguration → Wakeword lässt sich ein
+  zweites wählen. Ein Modell, das gerade als zweites Wort dient, lässt sich
+  nicht löschen.
+- **Das Dashboard ist durchgezogen neu gestaltet**: Abstände, Schriftgrössen,
+  Radien und Farben kommen aus einem Satz Tokens, jedes Bedienelement ist mit
+  der Tastatur erreichbar, und die Eingabefelder sind lesbar.
+- **Das Nachfragefenster von Home Assistant ist einstellbar**
+  (`followUpTimeoutS`), und ein Update zieht ein Gerät nicht mehr auf eine
+  ältere Version, solange du es nicht erzwingst.
+
+Drei Änderungen, die dir auffallen können:
+
+- **Music Assistant vor 2.10.7 spricht nicht mehr mit dem Sendspin-Client.**
+  Der Client sendet seit diesem Stand ausschliesslich die Formen der
+  Spezifikation. Wer Sendspin nutzt, aktualisiert Music Assistant mit.
+- **Der Medienspieler nimmt nur noch http- und https-Adressen**, und ffmpeg
+  bekommt dieselbe Liste mit, damit eine Wiedergabeliste nichts anderes
+  nachladen kann.
+- **Drei Add-on-Optionen sind verschwunden**: Wakeword-Modell,
+  Wakeword-Empfindlichkeit und Freigaberichtlinie. Sie waren Rückfallwerte
+  für Felder, die die Datenbank seit dem ersten Start hält, also hat ihre
+  Änderung im Add-on nie etwas bewirkt. Alle drei stehen im Dashboard.
+
+Was auf das Firmware-Release wartet, damit du weisst, worauf du dann achten
+kannst: die Wakeword-Erkennung auf dem Gerät kostet bei gleichem Ergebnis
+etwa die Hälfte an Rechenzeit, der Ring zeigt zur Stimme statt zum benutzten
+Mikrofon, die Aktionstaste stoppt eine laufende Ansage, eine private Sitzung
+beginnt am Ende des Wakeworts statt davor, und das Mikrofon öffnet seine
+ALSA-Aufnahme neu, statt endgültig taub zu bleiben.
+
 ### „Could not fetch release from GitHub", obwohl mit dem Release alles in Ordnung war
 
 **Wenn die Update-Suche das meldete, lag es fast immer an GitHub selbst, und
