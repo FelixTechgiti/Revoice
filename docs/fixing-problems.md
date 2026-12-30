@@ -376,7 +376,7 @@ dashboard](#move-an-echo-to-a-new-wifi-network) instead.
 
 - **An Echo running emOS**, our own small system, that has been set up
   before. A new Echo needs the [Quick Start](quickstart.md).
-- **Firmware v2.72.0-fx.1 and emOS v0.11.0-fx.1, or later.** With an older
+- **Firmware v2.72.0-fx.1 and emOS v0.11.1-fx.1, or later.** With an older
   emOS this works only until the Echo is next unplugged.
 - **The Home Assistant app on your phone**, with Bluetooth on and signed in
   as an administrator. We've tested it on an iPhone. The app has to be able
