@@ -69,6 +69,14 @@ SECTIONS: dict[str, dict] = {
             "controllerEndpoints",
         ],
     },
+    # Its own section rather than a line in playback, on playback's own
+    # stated boundary: playback is how audio sounds once it arrives, and
+    # this is WHAT is played. One key today; the alarm's other numbers
+    # (MAX_RING_S, BURST_GAP_S) are deliberately not settings.
+    "timers": {
+        "label": "Timers",
+        "keys": ["timerSound"],
+    },
     "bluetooth": {
         "label": "Bluetooth",
         "keys": ["bleProxyEnabled", "bleProxyConnections"],

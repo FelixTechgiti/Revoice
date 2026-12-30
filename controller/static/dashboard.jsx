@@ -282,6 +282,92 @@ function useWakeModels() {
   return [models, reload];
 }
 
+// The alarm sounds in the data volume's sounds/ dir, plus the shipped one.
+// Same shape as useWakeModels and for its reason: the list is reloaded after
+// an upload or a delete rather than guessed at from the response.
+function useTimerSounds() {
+  const [state, setState] = useState({ sounds: [], limits: null });
+  const reload = useCallback(async () => {
+    try {
+      const r = await API.get('/api/sounds');
+      setState({ sounds: r.sounds || [], limits: r.limits || null });
+    } catch (e) { /* requires auth; the list just stays empty */ }
+  }, []);
+  useEffect(() => { reload(); }, [reload]);
+  return [state, reload];
+}
+
+// One alarm sound: pick it, hear it, and (for an uploaded one) delete it.
+//
+// Preview is the reason this is a row rather than a <select>. A sound you
+// cannot hear until a timer finishes is one you set by trial, on a device in
+// another room — so the browser plays it, from the same bytes the controller
+// would send. `audio` is held in a ref rather than state: starting playback
+// is not a render, and keeping it in state restarts the clip on every
+// unrelated re-render of the panel.
+function SoundRow({ name, selected, missing, note, onSelect, onDelete }) {
+  const audioRef = useRef(null);
+  const [playing, setPlaying] = useState(false);
+
+  // Stop on unmount, or navigating away from the tab leaves a sound playing
+  // with nothing on screen to stop it.
+  useEffect(() => () => { if (audioRef.current) audioRef.current.pause(); }, []);
+
+  async function toggle() {
+    if (playing) {
+      audioRef.current?.pause();
+      setPlaying(false);
+      return;
+    }
+    try {
+      // The shipped sound has no store entry to fetch, so preview is offered
+      // only for an uploaded one; `missing` has no bytes either.
+      const url = URL.createObjectURL(
+        await API.blob(`/api/sounds/${encodeURIComponent(name)}`));
+      const a = new Audio(url);
+      audioRef.current = a;
+      a.onended = () => { setPlaying(false); URL.revokeObjectURL(url); };
+      await a.play();
+      setPlaying(true);
+    } catch (e) { setPlaying(false); }
+  }
+
+  const previewable = !!onDelete && !missing;
+  return (
+    <div className="em-inset" style={{
+      display: 'flex', alignItems: 'center', gap: 'var(--space-5)',
+      padding: 'var(--space-4) var(--space-5)',
+      borderColor: selected ? 'var(--accent)' : undefined,
+    }}>
+      {/* asButton returns PROPS to spread, not an element: it is what makes
+          a non-button clickable by keyboard as well as by mouse. */}
+      <span {...asButton(onSelect, { pressed: !!selected })}
+        style={{
+          flex: 1, minWidth: 0, display: 'flex', alignItems: 'center',
+          gap: 'var(--space-4)', cursor: 'pointer', textAlign: 'left',
+        }}>
+        <span style={{ color: selected ? 'var(--accent)' : 'var(--muted)' }}>
+          {selected ? '\u25c9' : '\u25cb'}
+        </span>
+        <span className="em-row-name" style={{
+          flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          color: missing ? 'var(--warn)' : undefined,
+        }}>{name}</span>
+      </span>
+      {!!note && <span className="em-hint" style={{ color: 'var(--warn)' }}>{note}</span>}
+      {previewable && (
+        <Pill small onClick={toggle}>
+          {playing ? t('cfgTimerSoundStop') : t('cfgTimerSoundPlay')}
+        </Pill>
+      )}
+      {!!onDelete && (
+        <Pill small danger onClick={onDelete}>{t('cfgTimerSoundDelete')}</Pill>
+      )}
+    </div>
+  );
+}
+
 function uptime(s) {
   if (!s) return '—';
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
@@ -11790,6 +11876,7 @@ const CONFIG_SECTIONS = {
   "microphones": ["adcMicpga", "adcDigitalGain", "micGainDb", "beamformingEnabled", "beamAngle", "wakeMic", "aecEnabled", "aecDelayMs", "aecTailMs", "aecRefSource", "nsAsr", "saveUtterances"],
   "ring": ["ledScene", "ledListenColor", "ledThinkColor", "ledFestive", "remoteVolumeArc", "meterAttack", "meterDecay", "meterFloor", "meterGamma", "meterRef", "meterCurve"],
   "advanced": ["agcEnabled", "vadThreshold", "vadSpeechMs", "vadSilenceMs", "buttonSingleTapEvent", "buttonMultiTapMs", "consolePassword", "consoleTimeoutMin", "controllerEndpoints"],
+  "timers": ["timerSound"],
   "bluetooth": ["bleProxyEnabled", "bleProxyConnections"],
   "sendspin": ["sendspinEnabled", "sendspinUnpaired"],
   "streaming": ["spotifyEnabled", "spotifyName", "airplayEnabled", "airplay2Enabled", "airplayName", "airplayVolumeControl", "spotifyVolumeControl"]
@@ -11799,7 +11886,8 @@ const CONFIG_SECTIONS = {
 // that lets a write be gated by the section owning the key it touches.
 const SECTION_LABELS = {
   playback: 'Playback', wakeword: 'Wake word', microphones: 'Microphones',
-  ring: 'Ring', advanced: 'Advanced', bluetooth: 'Bluetooth', sendspin: 'Sendspin',
+  ring: 'Ring', timers: 'Timers', advanced: 'Advanced',
+  bluetooth: 'Bluetooth', sendspin: 'Sendspin',
 };
 // MIRROR of em_config_sections.DEVICE_ONLY_KEYS, pinned by
 // tests/test_config_sections.py. These are settings somebody types that can
@@ -12160,6 +12248,7 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
   // output). Tile value = absolute file path — openwakeword accepts paths
   // in place of stock names, so no other plumbing is needed.
   const [customModels, loadCustomModels] = useWakeModels();
+  const [timerSounds, reloadTimerSounds] = useTimerSounds();
   const wwFileRef = useRef(null);
 
   async function uploadWakeModel(file) {
@@ -12888,8 +12977,72 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
         </div>
       </Stage>
 
-      {/* 06 BLUETOOTH */}
-      <Stage n="06" title="Bluetooth"
+      {/* 06 TIMERS */}
+      <Stage n="06" title={t('cfgTimers')}
+        chips={<><ScopeChip tone="controller">{t('scopeController')}</ScopeChip></>}
+        desc={t('cfgTimersDesc')}
+        scope={scopeEl('timers')} dim={secStyle('timers')}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)', ...inputStyle }}>
+          <div className="em-label">{t('cfgTimerSound')}</div>
+          {/* The shipped sound is always first and always selectable: it is
+              the default, the fallback, and the thing somebody goes back to
+              when an upload turns out wrong. Its value is the empty string
+              because that is what "no choice" stores. */}
+          <SoundRow
+            name={t('cfgTimerSoundShipped')}
+            selected={!(config.timerSound || '')}
+            onSelect={() => set('timerSound', '')}/>
+          {timerSounds.sounds.map(s => (
+            <SoundRow key={s.file} name={s.file}
+              selected={(config.timerSound || '') === s.value}
+              onSelect={() => set('timerSound', s.value)}
+              onDelete={async () => {
+                if (!confirm(t('cfgTimerSoundDeleteAsk')(s.file))) return;
+                try {
+                  await API.del(`/api/sounds/${encodeURIComponent(s.file)}`);
+                  if ((config.timerSound || '') === s.value) set('timerSound', '');
+                  await reloadTimerSounds();
+                } catch (e) { alert(e.error || t('cfgDeleteFailed')); }
+              }}/>
+          ))}
+          {/* A chosen file that is no longer in the store still needs a
+              visible row, or the panel silently shows the shipped sound as
+              selected and the person never learns their choice went away —
+              which is exactly what the controller is doing when it rings. */}
+          {!!(config.timerSound || '')
+            && !timerSounds.sounds.some(s => s.value === config.timerSound) && (
+            <SoundRow name={config.timerSound} selected missing
+              note={t('cfgTimerSoundMissing')}
+              onSelect={() => set('timerSound', '')}/>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-5)', flexWrap: 'wrap' }}>
+            <label className="em-pill" style={{ cursor: 'pointer' }}>
+              {t('cfgTimerSoundUpload')}
+              <input type="file" style={{ display: 'none' }}
+                accept=".flac,.wav,.mp3,.ogg,.opus,.m4a,.aac,audio/*"
+                onChange={async e => {
+                  const file = e.target.files[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  try {
+                    const r = await API.upload('/api/sounds/upload', file, 'sound');
+                    await reloadTimerSounds();
+                    if (r.sound?.value) set('timerSound', r.sound.value);
+                  } catch (err) { alert(err.error || t('cfgUploadFailed')); }
+                }}/>
+            </label>
+            {!!timerSounds.limits && (
+              <span className="em-hint">
+                {t('cfgTimerSoundHint')(timerSounds.limits.minSeconds,
+                                       timerSounds.limits.maxSeconds)}
+              </span>
+            )}
+          </div>
+        </div>
+      </Stage>
+
+      {/* 07 BLUETOOTH */}
+      <Stage n="07" title="Bluetooth"
         chips={<><ScopeChip tone="device">Device</ScopeChip><ScopeChip tone="controller">Controller</ScopeChip></>}
         desc={'Turns the device into a Home Assistant Bluetooth proxy: it passively listens for BLE advertisements (presence beacons, temperature sensors) and forwards them to HA as a separate ESPHome device — independent of the voice assistant.'
           + (androidBluetooth ? " On an Echo running FireOS 5, turning it on permanently takes the Bluetooth chip from Android (Bluetooth speaker pairing, never used by Revoice, stops being possible)." : '')}
@@ -12905,8 +13058,8 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
         </div>
       </Stage>
 
-      {/* 07 STREAMING */}
-      <Stage n="07" title={t('cfgStreaming')}
+      {/* 08 STREAMING */}
+      <Stage n="08" title={t('cfgStreaming')}
         chips={<><ScopeChip tone="device">{t('scopeDevice')}</ScopeChip></>}
         desc={t('cfgStreamingDesc')}
         scope={scopeEl('streaming')} dim={secStyle('streaming')}
@@ -13012,7 +13165,7 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
       </Stage>
 
       {/* 07 SENDSPIN */}
-      <Stage n="07" title="Sendspin"
+      <Stage n="09" title="Sendspin"
         chips={<ScopeChip tone="device">Device</ScopeChip>}
         desc="Makes the Echo a Sendspin player, so Music Assistant can group it with other speakers and play to all of them in sync. Music Assistant connects to the Echo directly. Music from Home Assistant still takes priority and leaves the group."
         scope={scopeEl('sendspin')} dim={secStyle('sendspin')}

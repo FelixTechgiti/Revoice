@@ -73,6 +73,7 @@ KINDS: dict[str, str] = {
     "wakeSound": BOOL,
     "wakeSoundLevel": STR,
     "volumeButtonSound": BOOL,
+    "timerSound": STR,
     "remoteVolumeArc": BOOL,
     "ledFestive": BOOL,
     "eqBands": FLOAT_LIST,

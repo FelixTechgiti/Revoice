@@ -54,6 +54,7 @@ import em_routes_events
 import em_routes_fork
 import em_routes_link
 import em_routes_oww
+import em_routes_sounds
 import em_routes_provision
 import em_routes_shell
 import em_routes_static
@@ -111,6 +112,7 @@ async def create_app() -> web.Application:
     em_routes_activity.register(app)
 
     em_routes_oww.register(app)
+    em_routes_sounds.register(app)
     em_routes_shell.register(app)
 
     # Updates: firmware, emOS, releases, the controller release notice

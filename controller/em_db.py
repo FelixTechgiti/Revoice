@@ -63,6 +63,11 @@ DEFAULT_DEVICE_CONFIG = {
     # Physical-button volume preview (#637). On by default, matching Alexa's
     # familiar feedback and giving a useful level reference while idle.
     "volumeButtonSound": True,
+    # timerSound: the file a finished timer rings with, as a name in the
+    # data volume's sounds/ dir (em_sounds). Empty means the shipped Home
+    # Assistant Voice PE sound, which is also the fallback when the chosen
+    # file has gone — see em_alarm._alarm_pcm.
+    "timerSound":       "",
     # Wake training samples are opt-in; candidates and triggers are saved for admin review.
     "wakeClipCapture":  False,
     "wakeClipMinScore": 0.20,

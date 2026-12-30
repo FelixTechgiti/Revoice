@@ -19,6 +19,7 @@ import em_playback
 import em_player
 import em_speechgate
 import em_state
+import em_sounds
 import em_timers
 import em_wire
 
@@ -170,37 +171,71 @@ async def dismiss_by_speech(device: em_device.Device) -> None:
         await em_leds.leds_idle(d)
 
 
-_alarm_pcm_cache: "bytes | None" = None
+# Keyed by PATH, not a single slot: the sound is a config key now, so two
+# devices can ring with different files and one device can change its own
+# between rings. A single cache would serve whichever file rang first to
+# everybody, for the life of the process, and the symptom would be an Echo
+# that keeps playing the sound you just replaced.
+_alarm_pcm_cache: "dict[str, bytes]" = {}
 
 
-async def _alarm_burst_pcm() -> bytes:
+def alarm_sound_path(timer_sound: str | None) -> tuple[str, bool]:
     """
-    The alarm burst as 48kHz mono S16_LE, decoded once and cached.
+    Which file this device rings with, and whether it is the shipped one.
 
-    The bundled Voice PE sound is already 48kHz mono, so this is a straight
-    decode with no resample.
+    **A chosen file that has gone falls back to the shipped sound**, and that
+    is a deliberate departure from the rule em_timers states. "No fallback, a
+    missing sound is a broken build" is right about a file that ships in the
+    image and wrong about one somebody uploaded and later deleted: the first
+    is a build nobody should run, the second is a Tuesday, and silence is the
+    worst possible answer to a timer that finished.
+
+    em_sounds.resolve returns None for every way of ending up with nothing —
+    empty value, a name that would not have been accepted, a file that is not
+    there — because a ringing timer cannot act on the difference.
+    """
+    chosen = em_sounds.resolve(timer_sound)
+    if chosen is None:
+        return em_timers.ALARM_SOUND_FILE, True
+    return str(chosen), False
+
+
+async def _alarm_burst_pcm(timer_sound: str | None = None) -> bytes:
+    """
+    The alarm burst as 48kHz mono S16_LE, decoded once per file and cached.
+
+    Both the bundled Voice PE sound and an uploaded one are already 48kHz
+    mono — an upload is converted once, at upload — so this is a straight
+    decode with no resample either way.
 
     Returns b"" if the sound cannot be produced, and the caller refuses to
-    ring. There is deliberately no synthesised fallback: a device that alerts
-    with a different sound from every other one is harder to support than one
-    that says loudly that its install is broken, and the file ships in the
-    image (Dockerfile) so its absence is a packaging fault, not a runtime
-    condition to paper over.
+    ring. There is still no SYNTHESISED fallback: a device that alerts with a
+    different sound from every other one is harder to support than one that
+    says loudly that its install is broken. What changed is that a chosen
+    file which has gone falls back to the shipped one rather than to silence
+    (alarm_sound_path), so reaching this error means the shipped file itself
+    is missing or undecodable — a packaging fault, as before.
     """
-    global _alarm_pcm_cache
-    if _alarm_pcm_cache is not None:
-        return _alarm_pcm_cache
+    path, shipped = alarm_sound_path(timer_sound)
+    hit = _alarm_pcm_cache.get(path)
+    if hit is not None:
+        return hit
 
-    if not os.path.exists(em_timers.ALARM_SOUND_FILE):
-        log.error(
-            f"Timer alarm sound missing at {em_timers.ALARM_SOUND_FILE} — "
-            f"timers cannot ring. Is sounds/ present in the image?"
-        )
+    if not os.path.exists(path):
+        if shipped:
+            log.error(
+                f"Timer alarm sound missing at {path} — timers cannot ring. "
+                f"Is sounds/ present in the image?"
+            )
+        else:
+            # Unreachable through alarm_sound_path, which stats the file.
+            # Kept because a direct caller is not obliged to go through it.
+            log.error(f"Timer alarm sound missing at {path} — timers cannot ring")
         return b""
     try:
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-i", em_timers.ALARM_SOUND_FILE,
+            "-i", path,
             "-f", "s16le", "-acodec", "pcm_s16le",
             "-ar", str(em_wire.SPEAKER_RATE), "-ac", "1", "-",
             stdout=asyncio.subprocess.PIPE,
@@ -211,13 +246,19 @@ async def _alarm_burst_pcm() -> bytes:
         log.error("ffmpeg not found — timers cannot ring")
         return b""
     if proc.returncode != 0 or not pcm:
-        log.error(
-            f"Timer alarm sound failed to decode — timers cannot ring "
-            f"({err.decode(errors='replace').strip()[:200]})"
-        )
-        return b""
+        reason = err.decode(errors="replace").strip()[:200]
+        if shipped:
+            log.error(f"Timer alarm sound failed to decode — timers cannot "
+                      f"ring ({reason})")
+            return b""
+        # A chosen file that decoded at upload and does not now. Ring with
+        # the shipped sound rather than not at all, and say which, because
+        # the alternative is a timer that finishes in silence.
+        log.error(f"Chosen timer sound {os.path.basename(path)} failed to "
+                  f"decode ({reason}) — ringing with the shipped sound")
+        return await _alarm_burst_pcm("")
 
-    _alarm_pcm_cache = pcm
+    _alarm_pcm_cache[path] = pcm
     return pcm
 
 
@@ -275,7 +316,7 @@ async def _ring_timer_alarm(device: em_device.Device) -> None:
     detection holds the ring silent (_hold_alarms) while _dismiss_by_speech
     listens for whether anyone speaks.
     """
-    pcm = await _alarm_burst_pcm()
+    pcm = await _alarm_burst_pcm(device.timer_sound)
     if not pcm:
         # Already logged, with the reason. Clear the registry so the timer is
         # not left "finished but not ringing", which would make the next
