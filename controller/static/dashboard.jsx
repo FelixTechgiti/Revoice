@@ -334,9 +334,15 @@ function SoundRow({ name, selected, missing, note, onSelect, onDelete }) {
 
   const previewable = !!onDelete && !missing;
   return (
-    <div className="em-inset" style={{
+    /* .em-panel, NOT .em-inset. An inset is a dark FIELD — it is in the
+       rule that forces the dark theme's text tokens — and this row is a
+       light list row with ordinary text in it. Using one put the sound's
+       name at 1.13:1 in the light theme, which shipped in 2.84.0-fx.1 and
+       was invisible rather than merely dim. */
+    <div className="em-panel" style={{
       display: 'flex', alignItems: 'center', gap: 'var(--space-5)',
       padding: 'var(--space-4) var(--space-5)',
+      borderRadius: 'var(--radius-lg)',
       borderColor: selected ? 'var(--accent)' : undefined,
     }}>
       {/* asButton returns PROPS to spread, not an element: it is what makes
@@ -3370,6 +3376,9 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
                 onChange={(k, v) => setConf(k, v)}
                 disabled={!isAdmin}
                 sections={sections}
+                previewDevice={{ id: device.device_id,
+                                 label: device.label || device.device_id,
+                                 connected: !!device.connected }}
                 shadowCapable={!device.connected || !!device.owwShadowCapable}
                 triggerCapable={!device.connected || !!device.owwTriggerCapable}
                 localCapable={!device.connected || !!device.owwLocalCapable}
@@ -12133,6 +12142,7 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
                             deviceBaseOs = null, airplayStatus = null,
                             bleConnectCapable = true, blePanel = null,
                             sshPanel = null, overrides = null,
+                            previewDevice = null,
                             androidBluetooth = true }) {
   // androidBluetooth defaults TRUE: the warning it shows is about something
   // that cannot be undone, so only an Echo known to run emOS goes without it.
@@ -12249,7 +12259,35 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
   // in place of stock names, so no other plumbing is needed.
   const [customModels, loadCustomModels] = useWakeModels();
   const [timerSounds, reloadTimerSounds] = useTimerSounds();
+  // The on-Echo preview: one control for the SELECTED sound rather than a
+  // button per row. What somebody is checking is "does the alert I picked
+  // carry in that room", which is a question about the choice, not about
+  // each candidate — and a disabled pill on every row to say the same thing
+  // once is noise where one line of reason is enough.
+  const [echoPreview, setEchoPreview] = useState({ busy: false, note: null });
   const wwFileRef = useRef(null);
+
+  async function previewOnEcho() {
+    if (!previewDevice || echoPreview.busy) return;
+    setEchoPreview({ busy: true, note: null });
+    try {
+      // The POST does not return until the clip has finished on the Echo
+      // (or something took the speaker from it), so the button stays in its
+      // playing state for exactly as long as the sound does.
+      const r = await API.post(
+        `/api/devices/${encodeURIComponent(previewDevice.id)}/sounds/preview`,
+        { sound: config.timerSound || '' });
+      setEchoPreview({ busy: false,
+        note: r.played ? t('cfgTimerSoundOnEchoDone')
+                       : t('cfgTimerSoundOnEchoCut') });
+    } catch (e) {
+      // The controller's refusals carry their own words — why a preview was
+      // declined is specific (a timer is ringing, music is playing) and
+      // re-deriving it here would be a second copy free to disagree.
+      setEchoPreview({ busy: false,
+        note: e.error || t('cfgTimerSoundOnEchoFailed') });
+    }
+  }
 
   async function uploadWakeModel(file) {
     if (!file) return;
@@ -13036,6 +13074,36 @@ function DeviceConfigForm({ config, onChange, disabled, sections, onScopeChange,
                 {t('cfgTimerSoundHint')(timerSounds.limits.minSeconds,
                                        timerSounds.limits.maxSeconds)}
               </span>
+            )}
+          </div>
+          {/* Hearing it on the Echo (#449). The fleet form has no device to
+              play on, so it says which page does rather than offering a
+              control that cannot work — and a device that is offline gets
+              the disabled button WITH the reason, the rule this file follows
+              for every capability-gated control. */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-5)', flexWrap: 'wrap' }}>
+            {previewDevice ? (
+              <>
+                {/* `disabled` is the read-only form, and it has to reach
+                    this button too: POST /sounds/preview is admin-only, so
+                    an enabled control would answer a read-only user with a
+                    403 — the control that lies, from the one direction the
+                    rest of the stage gets right by not having a button. */}
+                <Pill small onClick={previewOnEcho}
+                  disabled={disabled || echoPreview.busy
+                            || !previewDevice.connected}>
+                  {echoPreview.busy ? t('cfgTimerSoundOnEchoBusy')
+                                    : t('cfgTimerSoundOnEcho')(previewDevice.label)}
+                </Pill>
+                <span className="em-hint">
+                  {echoPreview.note
+                    || (disabled ? t('cfgTimerSoundOnEchoAdmin')
+                       : previewDevice.connected ? t('cfgTimerSoundOnEchoHint')
+                                                 : t('cfgTimerSoundOnEchoOffline'))}
+                </span>
+              </>
+            ) : (
+              <span className="em-hint">{t('cfgTimerSoundOnEchoFleet')}</span>
             )}
           </div>
         </div>

@@ -345,3 +345,175 @@ def test_the_container_is_forced_and_not_left_to_the_extension():
     assert "-f" in args and args[args.index("-f") + 1] == "flac", (
         "without an explicit -f, ffmpeg reads the container off the "
         "destination extension, and the upload's destination is a temp file")
+
+
+# ── hearing it on the Echo (#449) ───────────────────────────────────────────
+#
+# The browser preview answers "is this the file I meant". Only the Echo
+# answers "how does this sound in that room at that volume", which is the
+# question somebody is really asking when they pick an alert for a device
+# they are not standing next to.
+#
+# Two properties carry the feature and both are easy to lose in a refactor
+# that looks like a tidy-up: it DECLINES rather than taking the speaker, and
+# it does NOT fall back to the shipped sound.
+
+import asyncio  # noqa: E402
+import json  # noqa: E402
+
+pytest.importorskip("aiohttp")
+from aiohttp.test_utils import make_mocked_request  # noqa: E402
+
+import em_alarm  # noqa: E402
+import em_routes_sounds as sroutes  # noqa: E402
+import em_timers  # noqa: E402
+
+
+class _FakeEcho:
+    """Only what the handler reads. A real Device needs the voice pipeline."""
+
+    def __init__(self, *, link_down=False, busy=False, ringing=False,
+                 speaker_held=False):
+        self.device_id = "G090TEST"
+        self.link_down = link_down
+        self.timer_alarm_ringing = ringing
+        self._busy = busy
+        self.speaker_turn = asyncio.Lock()
+        if speaker_held:
+            # Taken without awaiting: the handler only asks whether it is
+            # held, and an un-awaited acquire would need a running loop.
+            self.speaker_turn._locked = True
+
+    def is_busy(self):
+        return self._busy
+
+
+def _preview(monkeypatch, echo, body, *, store=None):
+    """Drive the real handler. Returns (status, parsed body, played_calls)."""
+    played = []
+
+    async def _play(device, pcm):
+        played.append((device, len(pcm)))
+        return True
+
+    monkeypatch.setattr(sroutes.em_playback, "play_standalone", _play)
+    monkeypatch.setattr(sroutes.em_state, "devices",
+                        {} if echo is None else {"G090TEST": echo})
+    if store is not None:
+        monkeypatch.setattr(em_sounds, "sounds_dir", lambda *a, **k: store)
+    req = make_mocked_request("POST", "/api/devices/G090TEST/sounds/preview",
+                              match_info={"id": "G090TEST"})
+
+    async def _json():
+        return dict(body)
+    req.json = _json
+    resp = asyncio.run(sroutes._post_sound_preview.__wrapped__(req))
+    return resp.status, json.loads(resp.text), played
+
+
+@pytest.mark.parametrize("state, code", [
+    ({"ringing": True},      "alarm_ringing"),
+    ({"speaker_held": True}, "speaker_busy"),
+    ({"busy": True},         "device_busy"),
+])
+def test_a_busy_echo_is_declined_rather_than_interrupted(monkeypatch, state, code):
+    """
+    The alarm takes the speaker; the preview does not, and that asymmetry is
+    the decision. An alert interrupts because somebody in that room is being
+    told something. A preview is a convenience on a config page, usually
+    opened from another room, and cutting off a reply or somebody's music to
+    answer "how loud is this in there" is a trade nobody asked for.
+    """
+    status, body, played = _preview(monkeypatch, _FakeEcho(**state), {"sound": ""})
+    assert status == 409 and body["code"] == code, body
+    assert not played, "the speaker was taken from whatever had it"
+
+
+def test_an_idle_echo_plays_the_shipped_sound_for_an_empty_choice(monkeypatch):
+    """
+    The empty string is what "no choice" stores, so it is also what the
+    panel sends when the shipped sound is selected. The browser cannot
+    preview that one — it has no store entry to fetch — which makes the Echo
+    the only way to hear the default at all.
+    """
+    status, body, played = _preview(monkeypatch, _FakeEcho(), {"sound": ""})
+    assert status == 200, body
+    assert body["file"] == os.path.basename(em_timers.ALARM_SOUND_FILE)
+    assert body["played"] is True and body["seconds"] > 0
+    assert len(played) == 1 and played[0][1] > 0
+
+
+def test_the_preview_never_falls_back_to_the_shipped_sound(monkeypatch, tmp_path):
+    """
+    THE property. `em_alarm.alarm_sound_path` answers a chosen file that has
+    gone with the shipped sound, which is right for a timer that has
+    finished and wrong here: a preview that quietly plays something else
+    reports success about the one thing it was asked to verify, and the
+    person concludes their upload is fine.
+    """
+    status, body, played = _preview(monkeypatch, _FakeEcho(),
+                                    {"sound": "gone.flac"}, store=tmp_path)
+    assert status == 404 and body["code"] == "not_found", body
+    assert not played, "it played the shipped sound in place of the chosen one"
+
+
+def test_a_blipped_echo_says_so_rather_than_reading_as_absent(monkeypatch):
+    """
+    A device inside the control-plane reconnect grace is present and
+    unreachable, which is not the same statement as "there is no such Echo"
+    (#354) — and the two want different things said to whoever clicked.
+    """
+    status, body, _ = _preview(monkeypatch, _FakeEcho(link_down=True), {"sound": ""})
+    assert status == 409 and body["code"] == "link_down", body
+
+    status, body, _ = _preview(monkeypatch, None, {"sound": ""})
+    assert status == 404 and body["code"] == "device_offline", body
+
+
+def test_every_refusal_has_words(monkeypatch):
+    """
+    `_REFUSAL_TEXT` is looked up with no default, so a code added to
+    preview_refusal without a message is a KeyError in front of somebody
+    rather than an empty line. This is the cheaper way to find out.
+    """
+    import ast
+    import _sources
+    tree = ast.parse(_sources.def_source("preview_refusal"))
+    returned = {n.value.value for n in ast.walk(tree)
+                if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)
+                and isinstance(n.value.value, str)}
+    assert returned, "no refusal codes found — did the function change shape?"
+    assert returned <= set(sroutes._REFUSAL_TEXT), (
+        "refusal codes with no message: "
+        f"{sorted(returned - set(sroutes._REFUSAL_TEXT))}")
+    assert all(sroutes._REFUSAL_TEXT.values())
+
+
+def test_the_decoder_reports_why_rather_than_substituting(tmp_path):
+    """
+    `decode_sound` is shared by the ring path and the preview, so it must
+    decide nothing about what a failure means. The ring answers an unusable
+    file by ringing with the shipped sound; the preview answers it by saying
+    so. One decoder and one cache serve both, which is what keeps a preview
+    from warming a parallel copy that can drift.
+    """
+    pcm, why = asyncio.run(em_alarm.decode_sound(str(tmp_path / "nope.flac")))
+    assert pcm == b"" and why == "the file is not there"
+
+    junk = tmp_path / "junk.flac"
+    junk.write_bytes(b"this is not audio" * 64)
+    pcm, why = asyncio.run(em_alarm.decode_sound(str(junk)))
+    assert pcm == b"" and why, "a file that will not decode needs a reason"
+
+
+def test_the_ring_path_still_falls_back_where_the_preview_does_not(
+        tmp_path, monkeypatch):
+    """
+    The split must not have cost the ring its fallback: silence is still the
+    worst possible answer to a timer that finished.
+    """
+    _ffmpeg_or_skip()
+    monkeypatch.setattr(em_sounds, "sounds_dir", lambda *a, **k: tmp_path)
+    shipped = asyncio.run(em_alarm._alarm_burst_pcm(""))
+    assert shipped, "the shipped sound no longer decodes"
+    assert asyncio.run(em_alarm._alarm_burst_pcm("gone.flac")) == shipped

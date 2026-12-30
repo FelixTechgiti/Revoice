@@ -1645,6 +1645,21 @@ whitespace). Stored labels never rewritten.
   to the smallest passing value. Dark surfaces redefine the text tokens
   (`em-on-dark`); state names use `deviceState().lcd`; never dim text with
   `opacity`.
+- **The dark-surface rule redefines `--text`, so anything in one that is
+  NOT dark must bring its own ink.** `.em-lcd, .em-inset, .em-console,
+  .em-ctrl-update, .em-on-dark` hand out the dark theme's text tokens
+  whatever the page theme is, and a child that paints its own light
+  background then reads near-white on near-white — `--pill-text` exists
+  because a plain `.em-pill` in an inset did exactly that, invisible in the
+  light theme and shipped. The same trap caught ordinary text: **`.em-inset`
+  is a dark FIELD, not a list row.** A row with a name in it is `.em-panel`;
+  an inset's own background is `var(--surface)`, which FOLLOWS the theme, so
+  in the light theme the box is light and the ink it imposes is not (#452).
+- **A token table passing is not the page passing.** Both faults above were
+  measured from the rendered page in headless Chromium, with the whole suite
+  green: the contrast tests model the theme blocks and could not see an
+  override applied by an ancestor. Read computed styles off the real
+  dashboard before calling a surface done.
 - Audit with axe-core in Chromium against the published image (flatten
   gradients, disable transitions, scope to `.em-modal`).
 - Slider for values tuned by ear; NumberField where the number is known,

@@ -90,6 +90,12 @@
       --muted:  #645f58;
       --faint:  #ded7c9;
       --empty:  #8c8478;
+      /* The label on a plain pill. Same value as --text and a token of its
+         own because the dark-surface block below redefines --text and does
+         NOT redefine this: a pill paints its own light background from
+         --surface, so it must keep the page theme's ink however dark the
+         panel it sits in is. */
+      --pill-text: #1b1a17;
 
       /* Voice — listening, thinking, speaking; and the primary action. */
       --voice:      #0d6e4f;
@@ -207,6 +213,7 @@
       --muted:  #a39c91;
       --faint:  #575249;
       --empty:  #575249;
+      --pill-text: #f2efe9;
 
       --voice:      #4ad9a4;
       --voice-hi:   #7ce9c0;
@@ -393,7 +400,7 @@
        what it is (accent, danger, small) rather than as a ternary chain. */
     .em-pill {
       background: linear-gradient(180deg, var(--surface), var(--border-soft));
-      color: var(--text); border: 1px solid var(--faint); border-radius: 20px;
+      color: var(--pill-text); border: 1px solid var(--faint); border-radius: 20px;
       font-family: var(--font-sans); font-size: var(--fs-base); font-weight: 500;
       padding: var(--space-4) var(--space-10); cursor: pointer; white-space: nowrap;
       transition: all 0.1s;
@@ -550,6 +557,14 @@
       --text: #f2efe9; --text2: #b8b2a8; --muted: #a39c91; --faint: #575249;
       --ok: #4ad9a4; --warn: #e8a13c; --error: #e8705c; --accent: #7fb3ff;
     }
+    /* "Must set its own colours" was advice, and the alarm sound row took it
+       the first way somebody would: a plain Pill inside an .em-inset. The
+       pill keeps its own light gradient from --surface, which this block
+       does not touch, and took --text from it, which this block does — so
+       in the light theme it rendered near-white on cream and the Play
+       button was invisible (shipped in 2.84.0-fx.1, found by looking at the
+       page). --pill-text is the fix for every such pill at once, rather
+       than one more thing each caller has to remember. */
 
     /* Scrolling log/transcript output. This one stays dark in both themes —
        it is a console, and its role colours are the --console-* tokens. */

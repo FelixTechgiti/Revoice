@@ -370,6 +370,19 @@
         return `${minS}\u2013${maxS} s. Longer than that and the 0.6 s gap between bursts disappears into it.`;
       },
       cfgTimerSoundDeleteAsk(name) { return `Delete the alarm sound "${name}"?`; },
+      cfgTimerSoundOnEcho(label) { return `Play on ${label}`; },
+      cfgTimerSoundOnEchoBusy: 'Playing\u2026',
+      cfgTimerSoundOnEchoHint:
+        'Plays the selected sound on the Echo itself, at its volume, in its '
+        + 'room \u2014 the one question the browser cannot answer.',
+      cfgTimerSoundOnEchoFleet:
+        'Open a device\u2019s own settings to hear the sound on that Echo.',
+      cfgTimerSoundOnEchoOffline:
+        'That Echo is not connected, so it cannot play anything.',
+      cfgTimerSoundOnEchoDone: 'Played.',
+      cfgTimerSoundOnEchoCut: 'Cut short \u2014 something else took the speaker.',
+      cfgTimerSoundOnEchoFailed: 'The Echo could not play it.',
+      cfgTimerSoundOnEchoAdmin: 'Only an admin can play a sound on an Echo.',
       // -- Provisioning wizard: the step tables (both flows) --
       // Resolved through getters at RENDER time, never at module scope: the
       // tables are module-level consts and the language toggle moves under
@@ -1207,6 +1220,22 @@
         return `${minS}\u2013${maxS} s. Länger, und die 0,6-s-Pause zwischen den Tönen verschwindet darin.`;
       },
       cfgTimerSoundDeleteAsk(name) { return `Den Alarmton „${name}" löschen?`; },
+      cfgTimerSoundOnEcho(label) { return `Auf ${label} abspielen`; },
+      cfgTimerSoundOnEchoBusy: 'Spielt\u2026',
+      cfgTimerSoundOnEchoHint:
+        'Spielt den gew\u00e4hlten Klang auf dem Echo selbst ab, mit dessen '
+        + 'Lautst\u00e4rke und in dessen Raum \u2014 die eine Frage, die der '
+        + 'Browser nicht beantworten kann.',
+      cfgTimerSoundOnEchoFleet:
+        'Zum Anh\u00f6ren auf einem Echo dessen eigene Einstellungen \u00f6ffnen.',
+      cfgTimerSoundOnEchoOffline:
+        'Dieses Echo ist nicht verbunden und kann nichts abspielen.',
+      cfgTimerSoundOnEchoDone: 'Abgespielt.',
+      cfgTimerSoundOnEchoCut:
+        'Abgebrochen \u2014 etwas anderes hat den Lautsprecher \u00fcbernommen.',
+      cfgTimerSoundOnEchoFailed: 'Das Echo konnte den Klang nicht abspielen.',
+      cfgTimerSoundOnEchoAdmin:
+        'Nur ein Admin kann einen Klang auf einem Echo abspielen.',
       // -- Einrichtungsassistent: die Schritttabellen (beide Abläufe) --
       // Werden über Getter beim RENDERN aufgelöst, nie auf Modulebene: Die
       // Tabellen sind Konstanten auf Modulebene, und die Sprachumschaltung

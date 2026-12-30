@@ -200,38 +200,28 @@ def alarm_sound_path(timer_sound: str | None) -> tuple[str, bool]:
     return str(chosen), False
 
 
-async def _alarm_burst_pcm(timer_sound: str | None = None) -> bytes:
+async def decode_sound(path: str) -> tuple[bytes, str | None]:
     """
-    The alarm burst as 48kHz mono S16_LE, decoded once per file and cached.
+    One sound file as 48kHz mono S16_LE, decoded once per path and cached.
+    Returns the audio and, when there is none, why.
+
+    **It decides nothing about what a failure means**, which is the whole
+    reason it is separate from _alarm_burst_pcm. A ringing timer answers an
+    unusable file by ringing with the shipped sound, because silence is the
+    worst possible answer to a timer that finished; a preview answers the
+    same file by saying so, because "play me THIS one" has no second-best.
+    One decoder and one cache serve both, so a preview warms the ring path
+    rather than building a parallel copy of it that can drift.
 
     Both the bundled Voice PE sound and an uploaded one are already 48kHz
     mono — an upload is converted once, at upload — so this is a straight
     decode with no resample either way.
-
-    Returns b"" if the sound cannot be produced, and the caller refuses to
-    ring. There is still no SYNTHESISED fallback: a device that alerts with a
-    different sound from every other one is harder to support than one that
-    says loudly that its install is broken. What changed is that a chosen
-    file which has gone falls back to the shipped one rather than to silence
-    (alarm_sound_path), so reaching this error means the shipped file itself
-    is missing or undecodable — a packaging fault, as before.
     """
-    path, shipped = alarm_sound_path(timer_sound)
     hit = _alarm_pcm_cache.get(path)
     if hit is not None:
-        return hit
-
+        return hit, None
     if not os.path.exists(path):
-        if shipped:
-            log.error(
-                f"Timer alarm sound missing at {path} — timers cannot ring. "
-                f"Is sounds/ present in the image?"
-            )
-        else:
-            # Unreachable through alarm_sound_path, which stats the file.
-            # Kept because a direct caller is not obliged to go through it.
-            log.error(f"Timer alarm sound missing at {path} — timers cannot ring")
-        return b""
+        return b"", "the file is not there"
     try:
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-hide_banner", "-loglevel", "error",
@@ -243,23 +233,40 @@ async def _alarm_burst_pcm(timer_sound: str | None = None) -> bytes:
         )
         pcm, err = await proc.communicate()
     except FileNotFoundError:
-        log.error("ffmpeg not found — timers cannot ring")
-        return b""
+        return b"", "ffmpeg is not available on the controller"
     if proc.returncode != 0 or not pcm:
         reason = err.decode(errors="replace").strip()[:200]
-        if shipped:
-            log.error(f"Timer alarm sound failed to decode — timers cannot "
-                      f"ring ({reason})")
-            return b""
-        # A chosen file that decoded at upload and does not now. Ring with
-        # the shipped sound rather than not at all, and say which, because
-        # the alternative is a timer that finishes in silence.
-        log.error(f"Chosen timer sound {os.path.basename(path)} failed to "
-                  f"decode ({reason}) — ringing with the shipped sound")
-        return await _alarm_burst_pcm("")
-
+        return b"", reason or "it does not decode as audio"
     _alarm_pcm_cache[path] = pcm
-    return pcm
+    return pcm, None
+
+
+async def _alarm_burst_pcm(timer_sound: str | None = None) -> bytes:
+    """
+    The alarm burst this device rings with.
+
+    Returns b"" if the sound cannot be produced, and the caller refuses to
+    ring. There is still no SYNTHESISED fallback: a device that alerts with a
+    different sound from every other one is harder to support than one that
+    says loudly that its install is broken. What changed is that a chosen
+    file which has gone falls back to the shipped one rather than to silence
+    (alarm_sound_path), so reaching the error below means the shipped file
+    itself is missing or undecodable — a packaging fault, as before.
+    """
+    path, shipped = alarm_sound_path(timer_sound)
+    pcm, problem = await decode_sound(path)
+    if pcm:
+        return pcm
+    if shipped:
+        log.error(f"Timer alarm sound unusable at {path} — timers cannot "
+                  f"ring: {problem}. Is sounds/ present in the image?")
+        return b""
+    # A chosen file that decoded at upload and does not now. Ring with the
+    # shipped sound rather than not at all, and say which, because the
+    # alternative is a timer that finishes in silence.
+    log.error(f"Chosen timer sound {os.path.basename(path)} is unusable "
+              f"({problem}) — ringing with the shipped sound")
+    return await _alarm_burst_pcm("")
 
 
 async def _wait_for_turn_audio(device: em_device.Device) -> bool:

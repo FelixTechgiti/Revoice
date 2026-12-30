@@ -198,3 +198,35 @@ def scan(db_path: str | None = None) -> list[dict]:
         })
     out.sort(key=lambda e: e["mtime"], reverse=True)
     return out
+
+
+def preview_refusal(*, busy: bool, ringing: bool,
+                    speaker_held: bool) -> str | None:
+    """
+    Why this Echo may not play a preview right now, or None.
+
+    **A preview declines; the alarm interrupts.** That asymmetry is the
+    decision, and it is the one thing about this feature worth arguing over.
+    An announcement or a chime takes the speaker unconditionally because
+    somebody in that room is being told something; a preview is a
+    convenience on a config page, usually opened from another room entirely,
+    and cutting off a reply or somebody's music to answer "how loud is this
+    in there" is a trade nobody asked for. Waiting is not the third option:
+    a button that goes quiet and plays a sound in another room two minutes
+    later is worse than one that says no.
+
+    **A device that cannot be reached is not asked here at all**, because
+    em_state.live already answers that and a second copy of the rule is a
+    second truth: the branch would be unreachable from the one caller, and
+    an unreachable branch is how a policy quietly stops being enforced.
+
+    Pure so the suite can enumerate it — the live predicates it is fed come
+    from Device, which a test cannot build without the voice pipeline.
+    """
+    if ringing:
+        return "alarm_ringing"
+    if speaker_held:
+        return "speaker_busy"
+    if busy:
+        return "device_busy"
+    return None
