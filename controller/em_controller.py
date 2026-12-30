@@ -829,6 +829,23 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
                     "state":     {"wake_word_enabled": t.enabled},
                 })
             em_tasks.spawn(_follow())
+        # The microphone mute, BEFORE the servers come up.
+        #
+        # It used to reach this controller only as a `mute_state` CHANGE, and
+        # a change is invisible to a controller that was not there for it. So
+        # a device muted from Home Assistant and then reconnected read as
+        # unmuted here -- with the microphone genuinely dead, the button LED
+        # lit, and HA's switch showing off, which is a control that lies about
+        # the one thing on this device nothing else reports.
+        #
+        # Absence reads as False, which is what firmware predating the field
+        # means and what this controller has always assumed. `mute_state`
+        # remains the authority for every change after this one.
+        #
+        # Before the servers, for `set_device_capabilities`' reason: a
+        # satellite reads `server.mic_muted` at ListEntities, so a value
+        # arriving afterwards would be a state push racing the first read.
+        device.muted = bool(msg.get("muted", False))
         # Capabilities before the servers come up: they decide which HA
         # entities are advertised, and advertising is a one-shot at
         # ListEntities time.
@@ -853,6 +870,11 @@ async def handle_control(ws: WebSocketServerProtocol, secure: bool = False):
         # said how it is listening.
         if device.wake_word_off_capable:
             esphome.update_wake_word(device_id, device.wake_word_enabled, refresh=True)
+        # And into the freshly created server, which starts at False like
+        # every other mirror. `device.muted` above is what the mic-start
+        # refusal reads; this is what Home Assistant's switch shows, and the
+        # two going out of step is the same bug in another costume.
+        esphome.update_mic_muted(device_id, device.muted)
         # A device boots at its stored startupVolume, which an output mute
         # never overwrites — so a mute from before this connection has to be
         # sent again, or HA shows muted over audible music.
