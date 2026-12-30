@@ -411,3 +411,149 @@ func TestAFailedReadIsNotSilence(t *testing.T) {
 			"not be read", n)
 	}
 }
+
+// ── Deafness is a RATE, not absolute silence ────────────────────────────────
+//
+// The old rule fired only at ZERO. Measured 2026-09-24 on one LAN, with the
+// comparison machine on the same BSSID and channel as the device: a healthy
+// receiver saw 355 packets in 91s from 30 hosts (~235/min) and the device saw
+// 3 in 90s (~2/min). A factor of 117, invisible to every phone on that
+// network, and every panel called it healthy — because the counter was
+// moving.
+
+func TestATrickleIsNotHealth(t *testing.T) {
+	var tr Tracker
+	now := time.Now()
+	tr.Observe(now, Reading{Packets: 0, Found: true}) // baseline
+	// Three packets per five-minute window is 0.6/min, a tenth of the floor.
+	var got Event
+	for i := 1; i <= 4; i++ {
+		got, _ = tr.Observe(now.Add(time.Duration(i)*HealthyInterval),
+			Reading{Packets: int64(3 * i), Found: true})
+	}
+	if !tr.Deaf() {
+		t.Fatalf("a device at 0.6 packets/min was reported healthy (last event %v)", got)
+	}
+}
+
+func TestAStarvedDeviceGetsALongerLookThanASilentOne(t *testing.T) {
+	// Silence declares at ProbeMisses (2); a trickle at StarvedMisses (3).
+	// A weaker signal earns a longer look.
+	var starved, silent Tracker
+	now := time.Now()
+	starved.Observe(now, Reading{Packets: 0, Found: true})
+	silent.Observe(now, Reading{Packets: 0, Found: true})
+	for i := 1; i <= 2; i++ {
+		at := now.Add(time.Duration(i) * HealthyInterval)
+		starved.Observe(at, Reading{Packets: int64(i), Found: true})
+		silent.Observe(at, Reading{Packets: 0, Found: true})
+	}
+	if !silent.Deaf() {
+		t.Error("two silent windows did not declare deafness")
+	}
+	if starved.Deaf() {
+		t.Error("a trickle declared deafness at the silent threshold")
+	}
+	starved.Observe(now.Add(3*HealthyInterval), Reading{Packets: 3, Found: true})
+	if !starved.Deaf() {
+		t.Error("a trickle never declared deafness")
+	}
+}
+
+func TestTheRateIsPerMinuteAndNotPerWindow(t *testing.T) {
+	// The cadence changes under the tracker — five minutes healthy, sixty
+	// seconds once quiet — so a fixed per-window count would mean two
+	// different things. 10 packets in a 60s window is 10/min and healthy;
+	// the same 10 across a five-minute window is 2/min and starved.
+	for _, c := range []struct {
+		name   string
+		window time.Duration
+		want   bool // starving
+	}{
+		{"ten in a minute is heard", SilentInterval, false},
+		{"ten in five minutes is a trickle", HealthyInterval, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var tr Tracker
+			now := time.Now()
+			tr.Observe(now, Reading{Packets: 0, Found: true})
+			tr.Observe(now.Add(c.window), Reading{Packets: 10, Found: true})
+			// One window cannot declare deafness either way; the tell is
+			// whether the starved counter moved.
+			if got := tr.starved > 0; got != c.want {
+				t.Errorf("starving = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestAHealthyRateClearsAStarvedRun(t *testing.T) {
+	var tr Tracker
+	now := time.Now()
+	tr.Observe(now, Reading{Packets: 0, Found: true})
+	tr.Observe(now.Add(HealthyInterval), Reading{Packets: 1, Found: true})
+	if tr.starved == 0 {
+		t.Fatal("a trickle did not register")
+	}
+	tr.Observe(now.Add(2*HealthyInterval), Reading{Packets: 1 + 300, Found: true})
+	if tr.starved != 0 {
+		t.Error("a healthy window did not clear the starved run")
+	}
+}
+
+func TestANegativeMinRateRestoresTheOldSilenceOnlyRule(t *testing.T) {
+	// Kept expressible for a device on a network this floor is wrong for.
+	tr := Tracker{MinRate: -1}
+	now := time.Now()
+	tr.Observe(now, Reading{Packets: 0, Found: true})
+	for i := 1; i <= 6; i++ {
+		tr.Observe(now.Add(time.Duration(i)*HealthyInterval),
+			Reading{Packets: int64(i), Found: true})
+	}
+	if tr.Deaf() {
+		t.Error("MinRate < 0 still applied the rate rule")
+	}
+}
+
+func TestTheEpisodeIsDatedFromTheFirstQuietWindowOfEitherKind(t *testing.T) {
+	// A run that starves and then goes silent is ONE outage, dated from the
+	// trickle — that is when the device stopped hearing the network. Dating
+	// it from the silence would under-report every outage that decayed.
+	var tr Tracker
+	now := time.Now()
+	tr.Observe(now, Reading{Packets: 0, Found: true})
+	tr.Observe(now.Add(HealthyInterval), Reading{Packets: 1, Found: true}) // starved
+	tr.Observe(now.Add(2*HealthyInterval), Reading{Packets: 1, Found: true})
+	ev, out := tr.Observe(now.Add(3*HealthyInterval), Reading{Packets: 1, Found: true})
+	if ev != EventDeaf {
+		t.Fatalf("event = %v, want EventDeaf", ev)
+	}
+	// The first quiet window ended at +1H (the trickle); deafness declared at
+	// +3H. Dating from the first SILENT window instead would report one
+	// window, and would under-report every outage that decayed rather than
+	// stopped.
+	if want := 2 * HealthyInterval; out != want {
+		t.Errorf("outage dated %v, want %v (from the trickle, not the silence)",
+			out, want)
+	}
+	if out == HealthyInterval {
+		t.Error("the outage was dated from the first silent window")
+	}
+}
+
+func TestAMovingButStarvedCounterStillRecordsWhatItHeard(t *testing.T) {
+	// A trickle is not silence, and the deaf line says what was measured.
+	// Reporting "not one packet" about a device that heard three would send
+	// the next person looking for the wrong fault.
+	var tr Tracker
+	now := time.Now()
+	tr.Observe(now, Reading{Packets: 0, Found: true})
+	for i := 1; i <= 4; i++ {
+		tr.Observe(now.Add(time.Duration(i)*HealthyInterval),
+			Reading{Packets: int64(i), Found: true})
+	}
+	last, delta := tr.LastHeard()
+	if last.IsZero() || delta == 0 {
+		t.Error("a starved tracker reported nothing heard at all")
+	}
+}
