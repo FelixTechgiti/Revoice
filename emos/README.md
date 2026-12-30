@@ -1,7 +1,8 @@
 # emOS
 
-A Linux distribution for the Amazon Echo Dot Gen 2 ("biscuit") that runs
-Revoice with **no Amazon userspace at all** — no Android init, no
+A Linux distribution for the Amazon Echo Dot Gen 2 ("biscuit") and the Echo
+Gen 2 ("radar") that runs
+EchoMuse with **no Amazon userspace at all** — no Android init, no
 `system_server`, no `mediaserver`, no audio HAL.
 
 It is a distribution in the ordinary sense: it does not include a kernel of its
@@ -10,23 +11,12 @@ our own busybox, with bionic and tinyalsa mounted read-only from the device's
 `/system`.
 
 emOS runs on both of the Echo Dot 2's kernels: FireOS 5's 64-bit one
-(amonet-biscuit v1.1.0) and FireOS 6's 32-bit one (v2.0.0). `build.sh` and the
-wizard read the reference kernel's architecture and build a matching init.
+(amonet-biscuit v1.1.0) and FireOS 6's 32-bit one (v2.0.0). The Echo Gen 2
+runs it on FireOS 6 (since 0.11). The wizard picks the matching init by
+reading your own boot image.
 
-> **⚠️ Do not install amonet-biscuit v2.0.0 on an Echo that is running
-> today.** Version 2.0.0 of the unlock (10 September 2026) replaces the Echo's
-> bootloaders, and after that FireOS 5 no longer boots — a working device stops
-> working, and there is no safe way back. That is about the upgrade, not about
-> FireOS 6: a device already on v2.0.0 takes the wizard's emOS flow, and the
-> boot was measured on hardware on 2026-09-12. **No v2.0.0 device has been
-> through the wizard end to end yet.**
->
-> Either way, **do not try to go back by flashing FireOS 5 or an older
-> amonet**: that rewrites bootloaders by hand, which is how an Echo gets
-> hard-bricked. See the top of [`docs/rooting.md`](../docs/rooting.md).
-
-**Status: 0.10.** The wizard's default, and updated over the network from
-this release on. A complete voice turn has run on it — wake word
+**Status: 0.11.** The wizard's default, and updated over the network since
+0.10. A complete voice turn has run on it — wake word
 scored on-device, Home Assistant pipeline, spoken answer — along with WiFi, the
 9-channel mic array, hardware AEC, the BLE proxy, buttons, ambient light, jack
 detect and the LED ring. The known gaps are listed at the bottom and none of
@@ -109,14 +99,8 @@ emOS has its **own tag namespace**, `emos-v*`. `build.sh` stamps the image
 with `git describe --match 'emos-v*'`, so without those tags it stamps
 whatever tag is nearest — a controller release number, which is worse than
 "unknown" because it looks plausible. The namespace also keeps emOS out of the
-firmware OTA's way: `_fetch_latest_release` selects a tag starting `v` with a
-`server` asset, and `emos-v0.5.0-fx.1` matches neither.
-
-**On this fork the tag is made by `cut-release.yml`, not by hand.** A session's
-credential is refused with `403` on any push to `refs/tags/*`, annotated or
-not, and a lightweight tag made in the web UI loses the annotation the release
-body is built from. Write the `## <version>` entry in `CHANGELOG.md` first —
-the workflow refuses without it — then dispatch it:
+firmware OTA's way: `em_releases.fetch_firmware` selects a tag starting `v`
+with a `server` asset, and `emos-v0.4` matches neither.
 
 ```sh
 gh workflow run cut-release.yml \
@@ -151,10 +135,11 @@ Once emOS is running and on the network, flashing no longer needs TWRP:
 
 ## What the boot actually does
 
-`init/init.c` is a static AArch64 binary, PID 1, ~500 lines. In order: mount
-`proc`/`sys`/`devpts`; create every device node by hand; mount `/system`
-read-only and `/data` read-write; build the `/etc` symlink farm; link busybox's
-applets; preserve the previous boot's kernel log; bring up the USB serial
+`init/init.c` is PID 1, ~4,500 lines, built as a static binary for each
+kernel (aarch64 `init`, armv7a `init32`). In order: mount
+`proc`/`sys`/`devpts`; create every device node from sysfs; mount `/system`
+read-only and `/data` read-write; build the `/etc` symlink farm; preserve the
+previous boot's kernel log; link busybox's applets; bring up the USB serial
 console; then supervise the service table below. `/data` is checked with
 `e2fsck -p` before it is mounted.
 
@@ -169,8 +154,11 @@ every one of them is a comment in the source rather than folklore:
    broken instrument reads exactly like a broken subject.
 2. **There is no devtmpfs.** Android's `/dev` is a tmpfs populated by `ueventd`
    from uevents, and we do not run `ueventd`, so nothing appears on its own.
-   Every node is `mknod`'d from numbers read off a running device, never
-   guessed.
+   init reads what `ueventd` would — `/sys/dev/{char,block}/*/uevent`, with
+   its `DEVNAME` and `DEVMODE` — and makes each node from that. It was a table
+   of numbers read off a biscuit until the Echo Dot 3, where those numbers are
+   other devices: its `ttyGS0` is 246:0 and 247:0 is the jack detector, so the
+   console sat silent (2026-10-24). `devcheck.c` pins the parser.
 3. **MUSB must be put in device mode** — write `1` to
    `/sys/devices/platform/mt_usb/cmode`. `cmode 2` is charging-only, and the
    gadget above it reports `DISCONNECTED` forever no matter how correctly it is
@@ -216,7 +204,11 @@ replace them:
   driver** — it scans but association never completes.
 - **DHCP on FireOS 6 is busybox `udhcpc`**, which needs a script to apply a
   lease it has already obtained; without one it gets an address and discards
-  it, which reads as a DHCP failure and is not.
+  it, which reads as a DHCP failure and is not. Each `udhcpc` start that ends
+  without a lease flips between asking for broadcast replies (`-B`) and
+  unicast ones, because some networks deliver only one kind (#1235,
+  `dhcp_broadcast()`); a start after a lease begins from the mode that got
+  it.
 - **emOS mounts the `/system` its image was BUILT beside**, named by
   `emos.system=/dev/block/mmcblk0pN` on its own cmdline and parsed by
   `cmdline_system_part()`. It used to hardcode p13, which is right only while
@@ -248,9 +240,10 @@ replace them:
   listening daemons (`telnetd`, `httpd`, `inetd`, …), which is a posture
   choice, not a build one.
 
-  `busybox_path()` looks in `/system` FIRST and `/sbin` last, so the FireOS 5
-  fleet keeps running on Amazon's copy and only FireOS 6 — where none of this
-  ever worked — gets ours.
+  `busybox_path()` takes `/sbin/busybox` (ours) first, but only FireOS 6
+  images carry it (`em_emos_ota.SBIN_ASSETS`), so the FireOS 5 fleet keeps
+  running on Amazon's copy and only FireOS 6 — where none of this ever
+  worked — gets ours.
 
 FireOS 5 keeps Amazon's supplicant and `dhcpcd` unless an image carries ours,
 because that path works on the fleet today and should not be swapped for
@@ -282,11 +275,18 @@ Cold boot to on-the-network is about 32 seconds.
 
 There is no UART without opening the case. Three channels exist instead — and
 the LED ring is the first of them, since init takes it off the kernel's own
-`is31fl3236` boot animation and drives it as a progress bar (above):
+`is31fl3236` boot animation and drives it as a progress bar (below):
 
-- **The progress trail.** init writes a marker at offset 0 of the cache
-  partition, `/proc/version` at 512, and an append-only trail at 1024, flushed
-  after every step. It is what turned "nothing happened" into
+- **The progress trail.** init writes it line by line, flushed after every
+  step, to two places. The first 1024 bytes of the cache partition hold the
+  start of it, up to and including mounting `/data`: that is the padding before
+  ext4's superblock, which ext4 never touches, so the cache stays a valid
+  filesystem for FireOS (from 1024 on, the old trail destroyed the superblock
+  every boot, and the Dot 3's cache has no backup to recover from). Read it
+  with `dd if=/dev/block/mmcblk0p15 bs=1024 count=1 | strings`. Once `/data`
+  is mounted the whole trail, including the kernel version, is in
+  `/data/emos/trail`, a fixed 3 KB padded with NULs so that each line costs
+  one block and no journal commit (`strings` it). It is what turned "nothing happened" into
   "`ttyGS0` open failed errno=2" and then into a shell, in three boots.
 - **`/proc/last_kmsg`.** There is no pstore on this kernel, but MediaTek's
   ram_console publishes the *previous* boot's kernel log here across a warm
@@ -426,8 +426,16 @@ writes WiFi over the console *after* emOS is running, so init holds at stage
 11, starts no supplicant, and picks the file up the moment it appears. A conf
 that is present and not working turns the ring red after two minutes.
 
-**`em-wifi` sets the network from the console** — scan, pick a number, type a
-password, and it waits to see an address before claiming success. WPA3 and WEP
+**A WiFi change that never gets a network is undone by init.** When the
+firmware changes the network it leaves a marker and a backup of the old conf;
+if a boot then has no network for three minutes with that marker still
+there, init puts the old conf back and restarts the supplicant on it, once
+per boot (`wifi_undo()`, #1235). The firmware, once up, finishes the undo
+and reports the failed change.
+
+**`em-wifi` sets the network from the console** — scan, pick a number (or `h`
+and type a hidden network's name), type a password, and it waits to see an
+address before claiming success. WPA3 and WEP
 networks are listed and refused with the reason rather than offered and then
 failing at association. That is the way back for a device that has moved house
 or come back from FireOS, without a full re-provision.
@@ -444,7 +452,7 @@ it exits immediately, creates no socket, and every `wpa_cli` fails with
 "Failed to connect to non-global ctrl_ifname". That includes init's own
 `reassociate` nudge, which is what association depends on here, so the device
 sits at boot stage 11 for ever with the ring throbbing at position 12.
-Measured on 3611NF, 2026-09-06: no conf, `sockets/` empty, `wpa_supplicant`
+Measured on …11NF, 2026-09-06: no conf, `sockets/` empty, `wpa_supplicant`
 and `wpa_cli` both zombies, the nudge failing every five seconds.
 
 It stayed hidden because the first emOS device had crossed from FireOS
@@ -515,8 +523,8 @@ timer: `boot.state` once per boot, `last_kmsg.{prev,1,2}` rotated three deep,
 `console.pw` and `wpa_supplicant.conf` when they change, and `boot-good.img`
 only when the boot header's SHA1 image id differs from the stored one — a size
 check would never promote a new image, since every emOS build so far is the
-same length. The firmware's `supervisor.log` is trimmed to 32KB before each
-append; its `server.log` is on tmpfs and trimmed (it reached 45MB once, in
+same length. The firmware's `supervisor.log` is trimmed back to 32KB once it
+passes 64KB; its `server.log` is on tmpfs and trimmed (it reached 45MB once, in
 2026-07).
 
 **`reboot` does nothing; use `busybox reboot`.** Plain `reboot` signals init,
@@ -544,6 +552,10 @@ Three layers, three different answers, and the design follows from them:
   licence to redistribute. Mounting it at runtime on a device that already has
   it is a different act from shipping it.
 - **Our code** — MIT, like the rest of the repo.
+- **e2fsck** — GPL-2.0, ours since the release after `emos-v0.11`: e2fsprogs
+  1.47.4 built by `tools/build-e2fsck.sh`, published with its upstream tarball
+  and NOTICE, the same obligation as busybox. The Dot 3's FireOS 6 has no ext4
+  checker at all, so without ours /data is never checked there.
 - **busybox** — GPL-2.0, and since `emos-v0.6` it is OURS: we build it and the
   release publishes the binary. That is the only licence here that obliges us
   to offer SOURCE, so the release notes carry the pinned upstream URL and point
@@ -653,10 +665,11 @@ millisecond, so 10 is lit and superseded immediately.
 
 ### When a stage fails
 
-**Only two stages can fail this way** — `led_fail()` has exactly two callers,
-mounting `/system` (2) and mounting `/data` (4). The head turns red at the
-point it reached and **everything stops**, including the throb: a device that
-is stuck should look stuck.
+**Three things turn the head red** — `led_fail()` has three callers:
+mounting `/system` (2), mounting `/data` (4), and a WiFi conf that has given
+no carrier for two minutes (11). The head turns red at the point it reached
+and **the ring stops**, including the throb: a device that is stuck should
+look stuck. After the WiFi failure the network loop keeps trying.
 
 Everything else fails by *hanging* rather than by reporting, and that looks
 different: the head simply stays where it is. A hang before `/data` is mounted
@@ -815,7 +828,7 @@ image's cmdline into the middle of its own and then appends
 `androidboot.selinux=enforce`, so both values are present with ours first.
 `androidboot.*` becomes `ro.boot.*` through init's property service and
 read-only properties are write-once, so the second set is refused and the
-FIRST occurrence wins. Measured on 0C95 and 71VVV, 2026-09-06: `getenforce`
+FIRST occurrence wins. Measured on 0C95 and …1VVV, 2026-09-06: `getenforce`
 Permissive, `ro.boot.selinux` permissive. The FireOS flow depends on this
 working - do not remove it.
 
@@ -894,9 +907,14 @@ maintenance cost, and helps against neither realistic threat: a compromised
 controller already has a root shell by design, and physical access means
 reflashing.
 
-Remote shell is the controller's outbound-dialled `/shell/{device_id}` plane,
-not sshd. If someone genuinely needs sshd it is dropbear, per-device opt-in,
-off by default — not a listener every device carries.
+Remote shell is the controller's outbound-dialled `/shell/{device_id}` plane.
+SSH is a per-Echo opt-in, off by default: tinysshd (key-only Ed25519, no
+password code), accepted by init itself (`ssh_main`) so it works when the
+EchoMuse server does not. Port 22 is opened in the filter only while it
+listens; turning it off closes the port and ends live sessions within 2 s.
+The owner sets it on one Echo from the dashboard; the firmware writes
+`/data/local/etc/echomuse/ssh/{enabled,authorized_keys}` and reports what is
+listening. The host key is made on first use and kept on `/data`.
 
 ## Flashing safely
 
@@ -948,50 +966,11 @@ is not proof it rebooted — compare uptime or a build fingerprint.
   unplug.
 - The speaker amp idles on and hisses. Gating it on idle is **not** the fix —
   toggling it clicks audibly, which is why the injected silence stream exists.
-- **Device numbers now come from the kernel where it has them**, and from the
-  compiled-in table only where it does not (#128). `/dev/input/*` and
-  `/dev/snd/*` are resolved through `/sys/class/<cls>/<name>/dev`, which is
-  mounted well before the nodes are created; sysfs wins when it disagrees,
-  because it describes the running kernel while the table describes the board
-  it was read off.
-
-  **Still open, and only a device can close it:** whether the input and ALSA
-  drivers have probed by the time init reaches that point. If they have not,
-  `/sys/class/sound` is empty, every node falls back, and nothing has changed.
-  The boot trail says which happened — `nodes=<from sysfs>/<total>` on the
-  `stage=mounts` line, with `differ=` counting rows where the kernel and the
-  table disagreed. On biscuit `differ=0` is the expected reading, and anything
-  else is a table row that has been wrong all along.
-
-  The **block** nodes are still numbered by hand, and for those init now
-  **reports rather than acts** (#131). Neither source that would resolve them
-  exists here — the `by-name` symlinks are made by ueventd or TWRP's init, and
-  `/proc/dumchar_info` is measured absent on this kernel — so what is left is
-  the partition table itself, read off `/dev/block/mmcblk0`.
-
-  The same `stage=mounts` line carries it, asked in the direction that needs no
-  guess: not *which partition is `userdata`*, which would need the label, but
-  *what is partition 16 called*, which needs nothing.
-
-  ```
-  gpt=<entries declared> p10=<label> p13=<label> p15=<label> p16=<label>
-  ```
-
-  `gpt=0` means the table could not be read and the inference that this device
-  is GPT at all was wrong. A `-` in a field means that partition answered
-  nothing — an unused slot, a non-ASCII label, or a number past the end.
-
-  **Nothing acts on it, and that restraint is the point rather than timidity:**
-  p16 is `/data`, which init runs `e2fsck -p` against and then mounts
-  read-write, and it is the one partition whose loss a remote user cannot undo.
-  Choosing it with code nobody has watched run on hardware is not a trade worth
-  making for tidiness. Read those four labels off a boot, then #131 decides
-  what to do with them.
-- Hardware is resolved by fixed major/minor numbers, against the project's own
-  "resolve by name, not number" rule. Fine for biscuit, wrong for a second
-  board. `/system` and `/data` are likewise hardcoded to p13 and p16; those
-  were checked on a FireOS 6 device under amonet v2 and are still correct
-  there, but nothing enforces it.
+- ~~Hardware is resolved by fixed major/minor numbers.~~ **Fixed in 0.11:**
+  device nodes are made from sysfs uevents (`devcheck.c`), and `/system` comes
+  from `emos.system=` on the cmdline (p13 when absent). `/data` is still
+  hardcoded to p16; that was checked on a FireOS 6 device under amonet v2 and
+  is still correct there, but nothing enforces it.
 - **An update interrupted by a power cut during the boot partition write
   cannot be undone by the Echo.** The write takes about a second; an image
   that fails before init runs needs TWRP and a cable. Everything after the
@@ -1010,11 +989,9 @@ is not proof it rebooted — compare uptime or a build fingerprint.
   is a Linux 4.17 addition on a 3.18 kernel. Both cfg80211 and the wlan
   driver are built in, so there is no module to replace — it is a kernel
   build, which puts it on the same fork as the arm64 kernel work.
-- The boot trail is a fixed-size buffer rewritten in place, so a shorter trail
-  leaves the tail of the previous boot's behind and can be misread.
-- **A device on emOS cannot start the wizard directly**, and it still cannot —
-  but since #134 the wizard SAYS SO, so this is a detour rather than the dead
-  end it was.
+- **A device on emOS cannot start the wizard directly, and nothing in the
+  wizard says so** — but since 0.4 there is a one-command way round it, so
+  this is an unhelpful error rather than the dead end it was.
 
   Step 0 needs adbd, which emOS does not have and will not — `f_acm` is the
   whole point of not needing a daemon. So the USB picker offers nothing and

@@ -1454,9 +1454,19 @@
   // A missing key falls back to English rather than rendering `undefined`,
   // because a half-translated build should show the English word and not a
   // gap — the gap is what ships unnoticed.
+  //
+  // And a key English has never heard of falls back to the key, because the
+  // alternative is `undefined` and the caller usually does something to it.
+  // On 2026-12-29 one reached `.toUpperCase()` in the device tile and blanked
+  // the whole dashboard; the key is an ugly word on screen and nothing else.
+  // Both languages are held to the same key set by
+  // tests/fleet_summary.test.mjs, so this only fires when the HTML and the
+  // bundle come from different builds — which is what an image overlay does.
   function t(key) {
     const v = STRINGS[current][key];
-    return v === undefined ? STRINGS.en[key] : v;
+    if (v !== undefined) return v;
+    const en = STRINGS.en[key];
+    return en === undefined ? key : en;
   }
 
   global.EM_I18N = {

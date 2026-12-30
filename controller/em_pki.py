@@ -9,7 +9,7 @@ mount persists them across container rebuilds):
     ca.pem / ca.key         — the Revoice controller CA (what devices pin)
     server.pem / server.key — leaf cert presented on the TLS listener
 
-Design constraints (see CLAUDE.md "TLS device link"):
+Design constraints (see CLAUDE.md "Device-link TLS + token auth"):
 
 - Devices verify the chain against the pinned CA only — no system roots,
   no IP SANs. The leaf carries a fixed DNS SAN (TLS_SERVER_NAME); devices
@@ -176,7 +176,7 @@ def _leaf_san_names(tls_dir: str) -> tuple[str, ...]:
         san = cert.extensions.get_extension_for_class(
             x509.SubjectAlternativeName).value
         return tuple(san.get_values_for_type(x509.DNSName))
-    except Exception as e:                      # unreadable, no SAN, old shape
+    except Exception as e:  # noqa: BLE001  unreadable, no SAN or an old shape: the caller treats all three as 'cannot tell'  (unreadable, no SAN, old shape)
         log.warning(f"Could not read the SANs of the stored server cert: {e}")
         return ()
 
@@ -268,7 +268,7 @@ def ensure_pki(db_path: str) -> str | None:
                           "it and will retry forever. Re-issuing.")
             try:
                 _reissue_leaf(tls_dir)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001  a leaf that could not be re-issued is the leaf that was working yesterday; keep serving it
                 # A leaf that could not be re-issued is still the leaf that
                 # was working yesterday for some of the fleet. Keep serving
                 # it rather than taking the listener down.
@@ -288,6 +288,13 @@ def server_ssl_context(tls_dir: str) -> ssl.SSLContext:
     """SSLContext for the device-facing wss listener (server-auth only)."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    # The client's cipher order wins. Python's default prefers the server's,
+    # which puts AES-256-GCM first; Go has no AES assembly on 32-bit ARM, so
+    # every Echo decrypted in generic Go at 5.7MB/s against ChaCha20's 19.4
+    # (C95, 2026-11-17): 3.4% of a core for a reply stream, not 1.0. Go's
+    # client lists ChaCha20 first exactly where AES is slow, so its order is
+    # the right one. Every suite on offer is still an AEAD one.
+    ctx.options &= ~ssl.OP_CIPHER_SERVER_PREFERENCE
     ctx.load_cert_chain(
         os.path.join(tls_dir, "server.pem"),
         os.path.join(tls_dir, "server.key"),

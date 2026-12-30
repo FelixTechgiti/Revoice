@@ -4,15 +4,16 @@ package speaker
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"log"
 	"math"
 	"os"
+	"os/exec"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/wilbowes/EchoMuse/internal/androidsvc"
 	"github.com/wilbowes/EchoMuse/internal/bindings/codec"
 	"github.com/wilbowes/EchoMuse/internal/bindings/mixer"
 	"github.com/wilbowes/EchoMuse/internal/outchain"
@@ -20,13 +21,7 @@ import (
 
 	"github.com/Binozo/GoTinyAlsa/pkg/pcm"
 	"github.com/Binozo/GoTinyAlsa/pkg/tinyalsa"
-	"github.com/wilbowes/EchoMuse/internal/sndcloexec"
 )
-
-// The card and device numbers come from pkg/board (#541), resolved by the
-// PCM stream's NAME; they are no longer compiled in.
-// the status path, and sampleRate/periodSize in format.go so musicprime.go can
-// do arithmetic with them — this file is ARM-only (build tag `server`).
 
 // The hardware tier: what ALSA holds ahead of the DAC. It is sized ONLY for
 // this loop's scheduling lateness — WiFi is the deep queue's job — and every
@@ -62,26 +57,19 @@ const monoPeriodBytes = periodSize * 2 // 4096
 // within the first half of playback.
 const audioChanDepth = 128
 
-// MusicBufferSeconds is how much audio the music plane holds, in seconds.
-//
-// Exported because a device that speaks a scheduled protocol has to TELL a
-// server how much it will hold — Sendspin's `buffer_capacity` — and the
-// server paces against it. Deriving it here rather than writing a number into
-// the protocol code means the two cannot drift: raising audioChanDepth without
-// telling the server would let it overrun the buffer, and lowering it would
-// have the server starve us.
-const MusicBufferSeconds = float64(audioChanDepth) * float64(periodSize) / 48000.0
-
-// primePeriods and localPrimePeriods live in musicprime.go, untagged, with
-// the reasoning for why the music plane no longer uses one number for both
-// kinds of producer.
-
 var silencePeriod = make([]byte, periodBytes)
 
 type PcmSpeaker struct {
 	// pcm is the playback device, found by name (pkg/board) in Init, and
 	// statusFile its substream's status in procfs.
-	pcm        board.PCMAddr
+	pcm board.PCMAddr
+	// out is the board's own playback needs, and problems what of them
+	// could not be met, reported to the controller.
+	out output
+	// idle re-asserts the board's AmpMute while nothing plays; nil on a
+	// board without one.
+	idle       *idleMute
+	problems   []string
 	statusFile string
 	session    *tinyalsa.AudioSession
 	stopCh     chan struct{}
@@ -89,9 +77,14 @@ type PcmSpeaker struct {
 	// jackKnown says whether one has been applied at all. The reconcile loop
 	// needs a DESIRED state to compare against, and before jack.Watch has run
 	// there is none — acting on a default would fight whatever Init set up.
+	//
+	// chainParams is the output chain configuration last pushed by the
+	// controller, kept so a plug change can re-derive the chain from it
+	// (chainForJack). Under jackMu, since both inputs to that derivation are.
 	jackMu       sync.Mutex
 	jackInserted bool
 	jackKnown    bool
+	chainParams  outchain.Params
 	// deadCh is closed by silenceLoop on any exit so a pump call can return
 	// an error rather than block indefinitely waiting for a dead consumer.
 	deadCh chan struct{}
@@ -136,6 +129,15 @@ type PcmSpeaker struct {
 	duckTarget atomic.Int32
 	mixer      Mixer
 
+	// chain is the output chain (EQ, bass guard, limiter), run on the MIX,
+	// after the duck and before the taps and the DAC. Inactive until the
+	// controller says it has stopped processing (SetOutputChainActive), so
+	// the chain never runs twice. chainBuf is where a silent period is
+	// processed while filter tails decay: silencePeriod is shared and must
+	// never be written.
+	chain    *outchain.Chain
+	chainBuf []byte
+
 	// echoTap, when non-nil, receives every period pumped to ALSA — real
 	// audio and silence alike — so an AEC reference stream advances in
 	// lockstep with the playback clock. Fixed at construction (silenceLoop
@@ -157,21 +159,34 @@ type PcmSpeaker struct {
 	// stream — at EOS consume in silenceLoop, flush included. Unlike echoTap
 	// it fires at most once per response, so a setter (OnStreamStats) is
 	// fine: silenceLoop reads it under statsMu only on that cold path.
+	//
+	// startCb, when set, receives the start of a VOICE stream, once, at the
+	// first period written to ALSA (#203). A controller can only see when
+	// audio was SENT, so it estimates this moment from its own first period
+	// and leads the speaker by up to the prime window. Under statsMu for the
+	// same reason statsCb is: read by silenceLoop only on that cold path.
 	statsMu sync.Mutex
 	statsCb func(StreamStats)
+	startCb func()
 
-	// oc is the output chain — EQ, bass guard and limiter applied to the
-	// MIXED period on its way to ALSA, after the duck and before the taps
-	// and the DAC. Inactive until the controller says it has stopped
-	// processing (SetOutputChainActive), so the chain never runs twice.
-	// See outputchain.go.
-	oc chainState
 	// vol is the user's volume, applied to the PCM (swvolume.go); the DAC
 	// is held at unity. cue is a one-shot the device plays itself — the wake
 	// sound (#120), see cue.go — mixed in AFTER vol, so it plays at its own
 	// level whatever the volume.
 	vol softVolume
 	cue cueState
+	// volLevel is the last level SetVolume was given, and stock says which
+	// law turns it into vol's gain: the stock-sound profile's (applied BEFORE
+	// the chain, exceeding unity from level 107) while it is in force, else the
+	// 0.5dB-per-level one. See refreshStock.
+	volLevel  atomic.Int64
+	stock     atomic.Bool
+	stockWide []float64
+	// voicing is the board's (nil for none); the chain never puts the
+	// stock-sound law in force without one.
+	voicing *board.Voicing
+	// voiceFilter: the stock-sound profile's voice plane (stockPeriod).
+	voiceFilter *outchain.VoiceFilter
 	// response is a relative gain on the voice plane before it is mixed with
 	// music. The device volume still runs on the completed mix below, so the
 	// buttons remain authoritative; response caps itself against vol so their
@@ -272,10 +287,24 @@ func (p *PcmSpeaker) OnStreamStats(cb func(StreamStats)) {
 	p.statsMu.Unlock()
 }
 
+// OnPlaybackStart registers a callback for the moment a VOICE stream begins
+// playing — its first period written to ALSA (#203). Invoked once per stream,
+// on its own goroutine so the network send can never stall the ALSA pump. Safe
+// to call any time after New.
+//
+// Only the voice plane reports: a music stream starting is not a response
+// starting, and the controller keys the Speaking tile and the meter ring on
+// this.
+func (p *PcmSpeaker) OnPlaybackStart(cb func()) {
+	p.statsMu.Lock()
+	p.startCb = cb
+	p.statsMu.Unlock()
+}
+
 // NewPcmSpeaker builds the speaker and RETURNS IMMEDIATELY. The ALSA open
 // happens on its own goroutine and retries until it succeeds.
 //
-// It returns no error, and that is the change rather than an oversight.
+// It returns no error, and that is the design rather than an oversight.
 // main() initialises the speaker before mDNS, the control client, the buttons
 // and the LEDs, so for as long as this call could block or fail the whole
 // device was gated on Android handing back one PCM device: with a plug in the
@@ -290,26 +319,31 @@ func (p *PcmSpeaker) OnStreamStats(cb func(StreamStats)) {
 // error rather than queued, so nothing blocks on a consumer that does not
 // exist yet, and everything that does not touch the PCM — the jack routing,
 // the mute, the LED ring, the buttons — works throughout.
+//
+// Init's own failures are reported through `problems` and the stats tick, so
+// nothing is swallowed by dropping the error return.
 func NewPcmSpeaker(echoTap func([]byte), levelTap func(rms float64)) *PcmSpeaker {
 	s := &PcmSpeaker{
-		stopCh:   make(chan struct{}),
-		deadCh:   make(chan struct{}),
-		echoTap:  echoTap,
-		levelTap: levelTap,
-		// The pull source's period. A nil slice here reads as a zero-length
-		// period: Fill writes nothing, pullSource returns it, and Sendspin is
-		// silent with every log line reporting a healthy session.
-		srcBuf: make([]byte, periodBytes),
-		// The response boost's wide path (#716): the mix in float, and one
-		// full-scale multiplier per frame.
+		stopCh:        make(chan struct{}),
+		deadCh:        make(chan struct{}),
+		echoTap:       echoTap,
+		levelTap:      levelTap,
+		voicing:       board.CurrentLayout().Speaker.Voicing,
+		chain:         outchain.NewFor(48000, guardBand(board.CurrentLayout().Speaker.BassGuard), board.CurrentLayout().Speaker.Voicing),
+		chainParams:   outchain.DefaultParams(),
+		chainBuf:      make([]byte, periodBytes),
+		srcBuf:        make([]byte, periodBytes),
 		responseMix:   make([]float64, periodSize*2),
+		stockWide:     make([]float64, periodSize*2),
+		voiceFilter:   outchain.NewVoiceFilter(48000, board.CurrentLayout().Speaker.Voicing),
 		responseGains: make([]float64, periodSize),
 	}
-	s.oc.chain = outchain.New(sampleRate)
 	s.voice = newAudioStream(audioChanDepth, s.deadCh)
 	s.music = newAudioStream(audioChanDepth, s.deadCh)
 	s.duckTarget.Store(unityGain)
 	s.mixer.SetGainImmediate(unityGain)
+	s.response.setDB(0)
+	s.response.cur = 1
 	// The controller's depth until something says otherwise: a device that
 	// has never been told who owns the plane must not start with the shallow
 	// buffer, because the one producer it is certain to meet is the
@@ -324,56 +358,47 @@ func NewPcmSpeaker(echoTap func([]byte), levelTap func(rms float64)) *PcmSpeaker
 }
 
 func (p *PcmSpeaker) Init() error {
-	pb := board.CurrentLayout().Playback
+	layout := board.CurrentLayout()
+	pb := layout.Playback
 	if pb == nil {
 		return errors.New("speaker: playback PCM not found on this board")
 	}
 	p.pcm = *pb
 	p.statusFile = statusPath(pb.Card, pb.Device)
+	out, err := loadOutput(layout.Speaker, os.ReadFile)
+	if err != nil {
+		log.Printf("[speaker] %v", err)
+		p.problems = append(p.problems, err.Error())
+	}
+	p.out = out
+	// Silent in hardware before a stock service lets go of the codec.
+	p.out.holdMute()
 	// Startup order matters for the audible click (2026-07-10): the amp
 	// must come up onto a DAC that is already clocking silence, and the
 	// unmute must come last. The old order (amp on → unmute → open PCM)
 	// unmuted a floating DAC and then hit it with the stream-open
 	// transient — the "click" on every service start.
-	androidsvc.StopQuietly("mixer")
+	exec.Command("stop", "mixer").Run()
 	// Android's media stack takes the speaker for itself when a headphone
 	// plug is present at boot, and ALSA parks a blocking open behind it with
 	// no timeout — stranding the whole device, since everything else in
 	// main() is initialised after the speaker (issue #80). Same stock-service
 	// takeover as `stop mixer` above and `stop smarthomewifid` in main: on a
-	// device where Revoice drives the codec directly, mediaserver has no
+	// device where EchoMuse drives the codec directly, mediaserver has no
 	// work to do and is only ever in the way.
-	// Re-issued INSIDE the wait, not only here: `stop media` does not stick.
-	// Android brings mediaserver back — measured, with init.svc.media reading
-	// `running` again while we still hold the PCM — so one stop before the
-	// wait is a race we lose whenever it returns and re-grabs the device
-	// before we open it.
-	// Nothing to ask under emOS: no mediaserver means the PCM is never taken,
-	// so waitForFreePcm finds it free on its first look and the nudge is
-	// never spent. StopQuietly keeps that a decision rather than four failed
-	// fork/execs per retry — and this loop RETRIES, which is what made the
-	// cost comment written for a one-shot go stale once before.
-	stopMedia := func() { androidsvc.StopQuietly("media") }
-	stopMedia()
-	if !waitForFreePcm(pb.Card, pb.Device, pcmFreeTimeout, stopMedia) {
-		// Return rather than open. tinyalsa's open has no timeout, so
-		// entering it against a device we have just watched stay held for
-		// ten seconds is how a goroutine parks for ever. Retrying is only
-		// affordable because nothing waits on us any more — see
-		// NewPcmSpeaker — and it is what lets a device recover on its own
-		// once mediaserver finally lets go.
-		return errSpeakerHeld
-	}
+	exec.Command("stop", "media").Run()
+	waitForFreePcm(p.pcm.Card, p.pcm.Device, pcmFreeTimeout)
 	// Connect the DAC to the output mixer before opening the stream: DAPM
 	// decides what to power at stream open, and an unrouted DAC is powered
 	// down, which presents as a clean "voice stream complete, underruns=0"
 	// into silence. See the codec package.
 	codec.EnsureRoutes()
-	mixer.Set(mixer.PlaybackVolume, "0") // mute before touching amp or stream
+	p.applyJackWrites(p.out.setup())
+	p.applyJackWrites([]mixerWrite{p.out.mute()}) // before touching amp or stream
 
 	device := tinyalsa.NewDevice(p.pcm.Card, p.pcm.Device, pcm.Config{
 		Channels:         2,
-		SampleRate:       sampleRate,
+		SampleRate:       48000,
 		PeriodSize:       alsaPeriodSize,
 		PeriodCount:      alsaPeriodCount,
 		Format:           tinyalsa.PCM_FORMAT_S16_LE,
@@ -388,25 +413,50 @@ func (p *PcmSpeaker) Init() error {
 	}
 	p.session = &session
 
-	// tinyalsa's open is C's, so the descriptor is not close-on-exec and
-	// every subprocess this firmware starts inherits the speaker. Marked here
-	// rather than at the twenty-odd exec sites, for the reason in the
-	// package comment of internal/sndcloexec — and after every open, not only
-	// the first, because this path also runs on a reopen.
-	if n := sndcloexec.MarkOpenSoundDevices(); n > 0 {
-		log.Printf("[speaker] %d sound descriptor(s) marked close-on-exec", n)
-	}
-
 	go p.silenceLoop()
 
-	time.Sleep(100 * time.Millisecond)        // silence reaches the DAC (~2 periods)
-	mixer.Set(mixer.SpeakerAmp, "On")         // enable amp onto a clocked, silent DAC
-	time.Sleep(50 * time.Millisecond)         // let amp settle
-	mixer.Set(mixer.PlaybackVolume, dacUnity) // unmute: volume is applied in software
+	p.waitRunning(pcmRunTimeout)
+	time.Sleep(100 * time.Millisecond)             // silence reaches the DAC (~2 periods)
+	p.applyJackWrites(p.out.amp(true))             // enable amp onto a clocked, silent DAC
+	time.Sleep(50 * time.Millisecond)              // let amp settle
+	p.applyJackWrites([]mixerWrite{p.out.unity()}) // unmute: volume is applied in software
+	// Last, so the DAC's step happens behind it: the quietest order of the
+	// ones measured on radar's mics (2026-10-23).
+	if err := p.out.releaseMute(); err != nil {
+		p.problems = append(p.problems, err.Error())
+	} else if p.out.spec.AmpMute != "" {
+		p.idle = newIdleMute(idleMuteAfter)
+	}
 
 	log.Println("PcmSpeaker initialised — silence stream running")
 	return nil
 }
+
+// pcmRunTimeout bounds the wait for the stream to start. Radar's codec
+// driver ramps its own gain for ~1.3s before the stream runs (measured on
+// 035T, 2026-10-23); biscuit's starts at once.
+const pcmRunTimeout = 3 * time.Second
+
+// waitRunning blocks until the playback stream is running, or the timeout
+// expires, and logs which. Releasing a hardware mute before then is undone
+// by the driver as the stream starts.
+func (p *PcmSpeaker) waitRunning(timeout time.Duration) {
+	start := time.Now()
+	for time.Since(start) < timeout {
+		if b, err := os.ReadFile(p.statusFile); err == nil {
+			if _, ok := pcmDelay(string(b)); ok {
+				log.Printf("[speaker] stream running after %dms", time.Since(start).Milliseconds())
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	log.Printf("[speaker] stream not running after %s; carrying on", timeout)
+}
+
+// Problems is what the board's playback needs that could not be met, for
+// the controller.
+func (p *PcmSpeaker) Problems() []string { return p.problems }
 
 // pcmFreeTimeout bounds the wait for another process to release the speaker.
 //
@@ -416,42 +466,35 @@ func (p *PcmSpeaker) Init() error {
 // backstop against a holder that never lets go, not a tuning parameter.
 const pcmFreeTimeout = 10 * time.Second
 
-// errSpeakerHeld says another process still owns the playback substream, so
-// the open was not attempted. The caller retries; it is not fatal, and since
-// 2026-09-10 it is not even user-visible beyond the audio itself.
-var errSpeakerHeld = errors.New("playback device still held by another process")
-
-// waitForFreePcm blocks until the playback substream is released, and reports
-// whether it was.
+// waitForFreePcm blocks until the playback substream is released, or the
+// timeout expires.
 //
-// It used to return on timeout and let the open proceed anyway, on the grounds
-// that refusing was a bigger behaviour change than the bug warranted — true
-// while the whole of main() was gated on this call returning, because refusing
-// then meant refusing to start. It is not true any more: nothing waits on the
-// speaker, so a false answer costs a three-second retry rather than a device.
-func waitForFreePcm(card, device int, timeout time.Duration, nudge func()) bool {
+// On timeout it RETURNS ANYWAY and lets the open proceed. That open may then
+// block forever, which is the pre-existing behaviour — this function's job is
+// to make the common case work and to leave a log line naming the holder when
+// it does not. Refusing to open would be a bigger behaviour change than the
+// bug warrants, and the proper fix for a permanently-held device is to stop
+// gating the rest of main() on the speaker at all.
+func waitForFreePcm(card, device int, timeout time.Duration) {
 	path := statusPath(card, device)
-	held := func() (int, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil || pcmFree(string(b)) {
+		return // free, or no status file to consult — open immediately
+	}
+
+	log.Printf("[speaker] %s held by pid %d — waiting up to %s", path, pcmOwner(string(b)), timeout)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
 		b, err := os.ReadFile(path)
 		if err != nil || pcmFree(string(b)) {
-			return 0, false
+			log.Printf("[speaker] speaker released after %s", time.Since(deadline.Add(-timeout)).Round(time.Millisecond))
+			return
 		}
-		return pcmOwner(string(b)), true
 	}
-
-	pid, busy := held()
-	if !busy {
-		return true // free, or no status file to consult — open immediately
-	}
-
-	log.Printf("[speaker] %s held by pid %d — waiting up to %s", path, pid, timeout)
-	if waitFree(held, nudge, timeout, pcmPollInterval, nudgeInterval) {
-		return true
-	}
-	pid, _ = held()
-	log.Printf("[speaker] speaker STILL held by pid %d after %s — will ask again",
-		pid, timeout)
-	return false
+	b, _ = os.ReadFile(path)
+	log.Printf("[speaker] speaker STILL held by pid %d after %s — opening anyway, this may block",
+		pcmOwner(string(b)), timeout)
 }
 
 // SetJackRouting puts the codec into the state the current plug position
@@ -479,17 +522,17 @@ func (p *PcmSpeaker) SetJackRouting(inserted bool) {
 	p.jackMu.Lock()
 	p.jackInserted = inserted
 	p.jackKnown = true
+	p.chain.SetParams(chainForJack(p.chainParams, inserted))
+	p.refreshStock()
+	guardBypassed := inserted && p.chainParams.GuardEnabled
 	p.jackMu.Unlock()
 
-	p.applyJackWrites(jackRouting(inserted))
+	p.applyJackWrites(p.out.jack(inserted))
 	log.Printf("[speaker] jack routing applied (%s)",
 		map[bool]string{true: "external", false: "internal"}[inserted])
-
-	// The output chain cares about the plug too, and only when the user has
-	// asked it to (#231): the bass guard protects a 1.5" driver the jack's
-	// switch contacts have taken out of the path. Re-resolved here rather
-	// than only on a config push, because nothing pushes when a plug moves.
-	p.applyOutputChainParams()
+	if guardBypassed {
+		log.Printf("[speaker] output chain: bass guard bypassed while the jack is in use")
+	}
 }
 
 func (p *PcmSpeaker) applyJackWrites(ws []mixerWrite) {
@@ -525,13 +568,14 @@ func (p *PcmSpeaker) ReconcileJackRouting() int {
 	}
 
 	current := map[string]string{}
-	for _, ctl := range []string{ctlSpeakerAmp, ctlHPDriverGain, ctlDacMux} {
+	jack := p.out.spec.Jack
+	for _, ctl := range jackControls(jack) {
 		if v, err := mixer.Get(ctl); err == nil {
 			current[ctl] = v
 		} // a failed read is not evidence of drift
 	}
 
-	drift := jackRoutingDrift(inserted, current)
+	drift := jackRoutingDrift(jack, inserted, current)
 	if len(drift) == 0 {
 		return 0
 	}
@@ -587,23 +631,31 @@ func (p *PcmSpeaker) silenceLoop() {
 
 		var voice, music []byte
 		if p.voice.ready(primePeriods) {
-			voice = p.voice.take()
-		} else if p.voice.playing {
+			// The prime gate has just opened for this stream: the first
+			// period of it is about to reach the DAC, which is the moment
+			// the controller otherwise has to estimate (#203).
+			var first bool
+			voice, first = p.voice.take()
+			if first {
+				p.reportPlaybackStart()
+			}
+		} else if p.voice.playing.Load() {
 			p.report(p.voice.drained(), "voice")
 		}
 		if p.music.ready(int(p.musicPrime.Load())) {
-			music = p.music.take()
-		} else if p.music.playing {
+			music, _ = p.music.take()
+		} else if p.music.playing.Load() {
 			p.report(p.music.drained(), "music")
 		}
-		if music == nil && !p.music.playing && !p.music.isActive() {
+		if music == nil && !p.music.playing.Load() && !p.music.isActive() {
 			music = p.pullSource()
 		}
 
 		var response responsePeriod
+		hasResponse := voice != nil
 		var responseGains []float64
 		wideResponse := false
-		if voice != nil {
+		if hasResponse {
 			// One atomic read for the whole response period. Response gain is
 			// capped against this target and the same target is applied below,
 			// so a volume command arriving between those stages cannot briefly
@@ -626,53 +678,35 @@ func (p *PcmSpeaker) silenceLoop() {
 			level = periodRMS(voice)
 		}
 
-		// The boosted response takes a WIDE path: the mix is kept in float
-		// so the voice can sit above unity, the chain is run against the
-		// per-frame headroom, and the master volume brings it back at the
-		// PCM boundary. Only when the level actually asks for a boost —
-		// Low is the historical path, bit for bit.
 		var out []byte
-		audio := false
-		if wideResponse {
-			wide := p.mixer.MixResponse(p.responseMix, voice, music,
-				p.duckTarget.Load(), responseGains)
-			p.applyOutputChainFloat(wide, responseGains)
-			// Back into the voice buffer: it is the right size, it is this
-			// period's own, and the mix already consumed it.
-			out, audio = voice, true
+		if p.stock.Load() {
+			tgt := p.vol.targetGain()
+			if hasResponse {
+				tgt = response.volumeTarget
+			}
+			out = p.stockPeriod(voice, music, responseGains, tgt)
+		} else if wideResponse {
+			wide := p.mixer.MixResponse(p.responseMix, voice, music, p.duckTarget.Load(), responseGains, nil)
+			if applied := p.chain.ProcessFloat(wide, responseGains); applied != nil {
+				log.Printf("[speaker] output chain: %s", applied)
+			}
+			out = voice
 			p.vol.applyFloat(wide, out, response.volumeTarget)
 		} else {
 			out = p.mixer.Mix(voice, music, p.duckTarget.Load())
-			audio = out != nil
-			if !audio {
+			process := out != nil
+			if out == nil {
 				out = silencePeriod
+				if !p.chain.Idle() {
+					// Filter tails still ringing out of the last audio.
+					copy(p.chainBuf, silencePeriod)
+					out, process = p.chainBuf, true
+				}
 			}
-		}
-
-		// ─── Output chain: EQ, bass guard, limiter ───────────────────────
-		//
-		// POST-MIX, and that is the whole point (docs/audio-states.md §8).
-		// Controller-side there are two independent chains — one for voice,
-		// one for music — so neither limiter ever sees the two summed, and
-		// only the mixer's saturation stands behind a loud response over
-		// loud music. Here there is one chain and it sees what the speaker
-		// actually emits.
-		//
-		// It runs BEFORE the taps for the same reason the taps were moved
-		// after the mix: the AEC far-end reference has to be what the
-		// speaker emits, and after this stage that is no longer the mix.
-		shaped := false
-		if !wideResponse {
-			out, shaped = p.applyOutputChain(out)
-		}
-
-		// After the chain: it shapes the mix at unity, exactly as the
-		// controller-side chain does, and the volume scales what came out.
-		// `shaped` is what says the chain wrote a buffer of its own —
-		// without audio and without it, `out` is the SHARED silencePeriod
-		// and a volume ramp written into it would reach every other reader.
-		if !wideResponse {
-			if audio || shaped {
+			if process {
+				if applied := p.chain.Process(out); applied != nil {
+					log.Printf("[speaker] output chain: %s", applied)
+				}
 				p.vol.apply(out)
 			} else {
 				p.vol.settle()
@@ -698,6 +732,15 @@ func (p *PcmSpeaker) silenceLoop() {
 		if p.levelTap != nil {
 			p.levelTap(level)
 		}
+		// The amp's own mute back on after a long silence, off before the
+		// period that ends it is written (#1153; idleMute).
+		if p.idle != nil {
+			if mute, release := p.idle.step(isSilencePeriod(out)); mute {
+				p.out.holdMute()
+			} else if release {
+				p.out.releaseMute()
+			}
+		}
 		meter.beforeWrite()
 		if err := p.pump(out); err != nil {
 			log.Printf("silenceLoop: pump error: %v", err)
@@ -705,6 +748,52 @@ func (p *PcmSpeaker) silenceLoop() {
 		}
 		meter.afterWrite()
 	}
+}
+
+// isSilencePeriod reports whether out is the shared silence buffer, which the
+// write loop uses exactly when nothing (voice, music, filter tail or cue) is
+// playing. A zeroed copy is a filter tail and counts as audio.
+func isSilencePeriod(out []byte) bool {
+	return len(out) > 0 && &out[0] == &silencePeriod[0]
+}
+
+// stockPeriod builds one period under the stock-sound profile, in stock
+// FireOS's order: the mix in float, then the volume, then the chain at the
+// TRUE level (ProcessWide), which may be over full scale from level 107 for the
+// compressors and limiter to bring back. The voice takes its own filter on
+// the way into the mix (outchain.VoiceFilter), so any period with voice
+// mixes in float. Returns the S16 period to write.
+func (p *PcmSpeaker) stockPeriod(voice, music []byte, responseGains []float64, volumeTarget float64) []byte {
+	wide := p.stockWide
+	if voice != nil {
+		wide = p.mixer.MixResponse(p.responseMix, voice, music, p.duckTarget.Load(), responseGains, p.voiceFilter)
+	} else {
+		p.voiceFilter.Reset()
+		mixed := p.mixer.Mix(voice, music, p.duckTarget.Load())
+		if mixed == nil {
+			if p.chain.Idle() {
+				p.vol.settle()
+				return silencePeriod
+			}
+			clear(wide) // filter tails still ringing out of the last audio
+		} else {
+			for i := 0; i < len(mixed)/2 && i < len(wide); i++ {
+				wide[i] = float64(int16(binary.LittleEndian.Uint16(mixed[i*2:])))
+			}
+		}
+	}
+	frames := len(wide) / 2
+	for i := 0; i < frames; i++ {
+		g := p.vol.gainAtFrame(i, frames, volumeTarget)
+		wide[i*2] *= g
+		wide[i*2+1] *= g
+	}
+	p.vol.cur = volumeTarget
+	out := p.chainBuf[:frames*4]
+	if applied := p.chain.ProcessWide(wide, out); applied != nil {
+		log.Printf("[speaker] output chain: %s", applied)
+	}
+	return out
 }
 
 // pump writes one mixed period to ALSA in hardware-period pieces, so the
@@ -724,6 +813,18 @@ func (p *PcmSpeaker) pump(out []byte) error {
 	return nil
 }
 
+// reportPlaybackStart hands the start of a voice stream to the registered
+// callback. On its own goroutine: this runs on the ALSA pump goroutine and the
+// callback does a network write, which must never cost a period.
+func (p *PcmSpeaker) reportPlaybackStart() {
+	p.statsMu.Lock()
+	cb := p.startCb
+	p.statsMu.Unlock()
+	if cb != nil {
+		go cb()
+	}
+}
+
 // report logs and forwards a completed stream's stats. A nil st is an
 // underrun, which is counted inside the stream and only logged here.
 func (p *PcmSpeaker) report(st *StreamStats, plane string) {
@@ -731,11 +832,12 @@ func (p *PcmSpeaker) report(st *StreamStats, plane string) {
 		log.Printf("[speaker] UNDERRUN: %s channel drained mid-stream — injecting silence", plane)
 		return
 	}
-	if cs, ok := p.outputChainStats(); ok {
+	if p.chain.Active() {
 		// What the chain DID over the stream, as em_eq.describe_activity
 		// reports it controller-side. Maxima since the last stream ended.
-		log.Printf("[speaker] %s output chain: guard_reduction=%.2fdB limiter_reduction=%.2fdB clipped=%d",
-			plane, cs.GuardReductionDB, cs.LimiterReductionDB, cs.Clipped)
+		cs := p.chain.TakeStats()
+		log.Printf("[speaker] %s output chain: guard_reduction=%.2fdB limiter_reduction=%.2fdB clipped=%d/%d bypassed",
+			plane, cs.GuardReductionDb, cs.LimiterReductionDb, cs.Clipped, cs.ClippedBypassed)
 	}
 	log.Printf("[speaker] %s stream complete — returning to silence "+
 		"(periods=%d underruns=%d minDepth=%d primeWait=%dms recvSpan=%dms maxGap=%dms)",
@@ -826,6 +928,38 @@ func (p *PcmSpeaker) SetDuck(db float64) {
 	p.duckTarget.Store(DuckGain(db))
 }
 
+// SetOutputChain sets the output chain's configuration; it lands on the next
+// period, keeping filter and limiter state, so a change mid-song is heard
+// within ~43ms and does not click. A plug in the jack bypasses the bass guard
+// whatever the params say (chainForJack), and SetJackRouting re-derives the
+// chain from these params when the plug position changes.
+func (p *PcmSpeaker) SetOutputChain(params outchain.Params) {
+	p.jackMu.Lock()
+	p.chainParams = params
+	p.chain.SetParams(chainForJack(params, p.jackKnown && p.jackInserted))
+	p.refreshStock()
+	p.jackMu.Unlock()
+}
+
+// SetOutputChainActive hands the output chain to this device (true) or back
+// to the controller (false). Only the controller's `output_chain` feature
+// may turn it on: a controller that does not announce it is still
+// processing the audio itself, and the chain run twice doubles the EQ.
+func (p *PcmSpeaker) SetOutputChainActive(on bool) {
+	if on == p.chain.Active() {
+		return
+	}
+	where := "the controller"
+	if on {
+		where = "this device"
+	}
+	log.Printf("[speaker] output chain now runs on %s", where)
+	p.chain.SetActive(on)
+	p.jackMu.Lock()
+	p.refreshStock()
+	p.jackMu.Unlock()
+}
+
 // VoiceAudible reports whether a VOICE stream is audible: arriving, queued,
 // or played within hold. The hold lets a caller cover what follows the last
 // period out of the speaker, such as a model whose window still holds echo.
@@ -846,6 +980,22 @@ func (p *PcmSpeaker) SetDuck(db float64) {
 // the device's bar for as long as a song plays.
 func (p *PcmSpeaker) VoiceAudible(hold time.Duration) bool {
 	return p.voice.playedWithin(time.Now(), hold)
+}
+
+// voicePlayout is how long a voice period is heard for after it is taken:
+// the ALSA ring ahead of it, then the period itself.
+const voicePlayout = time.Duration(alsaBufferFrames+periodSize) * time.Second / 48000
+
+// VoiceSoundingUntil is when the last voice period taken finishes coming out
+// of the speaker; zero if none has played. After a Flush nothing more is
+// taken, so it says when the reply really stopped, which VoiceAudible (still
+// true while a flushed stream waits for its EOS) cannot.
+func (p *PcmSpeaker) VoiceSoundingUntil() time.Time {
+	last := p.voice.lastTakeNs.Load()
+	if last == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, last).Add(voicePlayout)
 }
 
 // VoiceArriving reports whether a voice reply is still arriving on the wire —
@@ -880,6 +1030,18 @@ func (p *PcmSpeaker) EndStream() { p.voice.endStream() }
 
 // EndMusicStream marks the in-flight music stream complete (0x05).
 func (p *PcmSpeaker) EndMusicStream() { p.music.endStream() }
+
+// AbandonStreams ends both planes' streams when the data link that carried
+// them closes, since their EOS frames cannot arrive on the next one. A plane
+// already fed after linkLost belongs to the replacement and is kept.
+func (p *PcmSpeaker) AbandonStreams(linkLost time.Time) {
+	if p.voice.abandonIdleSince(linkLost) {
+		log.Println("[speaker] voice stream abandoned: its EOS was lost with the link")
+	}
+	if p.music.abandonIdleSince(linkLost) {
+		log.Println("[speaker] music stream abandoned: its EOS was lost with the link")
+	}
+}
 
 // Flush cuts a playing VOICE stream immediately (barge-in). Two parts:
 //  1. Drain the buffer — kills up to ~5.5s already queued on-device.
@@ -928,15 +1090,47 @@ func (p *PcmSpeaker) DropMusicQueue() { p.music.dropQueue() }
 // buffer to refill before anything is heard.
 func (p *PcmSpeaker) AllowMusic() { p.music.clearDiscard() }
 
-// dacUnity is the DAC digital volume's 0dB index. The DAC stays here while
-// audio is live and the user's volume is applied to the PCM (swvolume.go);
-// Init and Close still use the control to mute around amp and stream
-// changes.
-const dacUnity = "127"
-
 // SetVolume sets the playback volume as a device level (0..127, 0.5dB per
 // step, unity at 127). Takes effect from the next period, ramped across it.
-func (p *PcmSpeaker) SetVolume(level int) { p.vol.set(VolumeGain(level)) }
+func (p *PcmSpeaker) SetVolume(level int) {
+	p.volLevel.Store(int64(level))
+	p.chain.SetVolume(level)
+	p.applyVolumeLaw()
+}
+
+func (p *PcmSpeaker) applyVolumeLaw() {
+	level := int(p.volLevel.Load())
+	if p.stock.Load() {
+		p.vol.set(StockVolumeGain(level, p.voicing))
+	} else {
+		p.vol.set(VolumeGain(level))
+	}
+}
+
+// CueGain is the volume tone's gain for a level under the law in force.
+func (p *PcmSpeaker) CueGain(level int) float64 {
+	if p.stock.Load() {
+		return CueVolumeGain(level, p.voicing)
+	}
+	return CueVolumeGain(level, nil)
+}
+
+// refreshStock decides whether the stock-sound law and order are in force:
+// the chain runs on this device, its params ask for the profile, and no plug
+// is in the jack (chainForJack). Behind a controller that processes the
+// audio itself the old law stays, or stock's loudness would arrive without
+// the correction and compressors that make it safe. Call with jackMu held.
+func (p *PcmSpeaker) refreshStock() {
+	on := stockLawOn(p.voicing, p.chain.Active(), p.chainParams, p.jackKnown && p.jackInserted)
+	if p.stock.Swap(on) != on {
+		state := "off"
+		if on {
+			state = "on"
+		}
+		log.Printf("[speaker] stock-sound volume law %s", state)
+		p.applyVolumeLaw()
+	}
+}
 
 // SetResponseGainDB sets the gain applied only to the voice plane, before it is
 // mixed with music. It is relative to the device volume and dynamically capped
@@ -951,15 +1145,11 @@ func (p *PcmSpeaker) SetResponseGainDB(db float64) { p.response.setDB(db) }
 // amp-off after every server exit as a belt-and-braces for paths where
 // this never runs (SIGKILL, panic).
 func (p *PcmSpeaker) Close() {
-	mixer.Set(mixer.PlaybackVolume, "0") // mute
-	mixer.Set(mixer.SpeakerAmp, "Off")   // amp off
+	p.out.holdMute()
+	p.applyJackWrites([]mixerWrite{p.out.mute()})
+	p.applyJackWrites(p.out.amp(false))
 	close(p.stopCh)
-	// May be nil: the open runs on its own goroutine and may never have
-	// succeeded, which since 2026-09-10 is a state the device runs in
-	// perfectly happily rather than one it dies in.
-	if p.session != nil {
-		p.session.Close()
-	}
+	p.session.Close()
 	log.Println("PcmSpeaker closed — output muted, amp off")
 }
 

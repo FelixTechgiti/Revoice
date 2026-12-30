@@ -47,6 +47,19 @@ var Version = "dev"
 // stepped — which the controller does on every ack (time_ms).
 var monoEpoch = time.Now()
 
+// micUnavailable is why this device has no microphone, "" when it has one.
+// Set once at startup, before any connection.
+var micUnavailable atomic.Value
+
+// SetMicUnavailable records that the device runs without a microphone.
+func SetMicUnavailable(reason string) { micUnavailable.Store(reason) }
+
+// MicUnavailable is why the device has no microphone, "" when it has one.
+func MicUnavailable() string {
+	s, _ := micUnavailable.Load().(string)
+	return s
+}
+
 // MonoMs is t on this process's monotonic clock, in ms. It rides ping replies
 // and wakes so the controller can map it onto its own clock through the
 // cleanest exchange it has seen (em_listen.DeviceClock) and date a wake by
@@ -56,12 +69,13 @@ func MonoMs(t time.Time) int64 { return t.Sub(monoEpoch).Milliseconds() }
 // ─── Message types ────────────────────────────────────────────────────────────
 
 type controlMessage struct {
-	Type      string          `json:"type"`
-	DeviceID  string          `json:"device_id,omitempty"`
-	ClickType int             `json:"clickType,omitempty"`
-	Down      bool            `json:"down,omitempty"`
-	LEDs      json.RawMessage `json:"leds,omitempty"`
-	LockMic   bool            `json:"lock_mic,omitempty"`
+	Type             string          `json:"type"`
+	DeviceID         string          `json:"device_id,omitempty"`
+	ClickType        int             `json:"clickType,omitempty"`
+	Down             bool            `json:"down,omitempty"`
+	LEDs             json.RawMessage `json:"leds,omitempty"`
+	LockMic          bool            `json:"lock_mic,omitempty"`
+	NoSpeechTimeoutS json.RawMessage `json:"no_speech_timeout_s,omitempty"`
 	// Features is the controller's own capability list, sent on the ack.
 	// It is the mirror of the device's `capabilities` in the register
 	// message, and exists for the same reason: negotiate by capability,
@@ -92,7 +106,20 @@ type LEDCallback func(leds []led.Led, listening *bool)
 // LEDAnimCallback receives the raw led_anim spec JSON (the "anim" object);
 // the server package unmarshals it into its own AnimSpec type.
 type LEDAnimCallback func(spec json.RawMessage)
-type MicStartCallback func(lockMic bool)
+type MicStartCallback func(lockMic bool, timeout time.Duration)
+
+// Decode separately so a malformed optional field cannot discard mic_start.
+func (m controlMessage) micTimeout() time.Duration {
+	if !m.LockMic {
+		return 0
+	}
+	var seconds int
+	if json.Unmarshal(m.NoSpeechTimeoutS, &seconds) != nil || seconds < 1 || seconds > 15 {
+		return noSpeechTimeout
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 type MicStopCallback func()
 type StateCallback func()
 type ConfigAppliedCallback func(msg config.ConfigMessage)
@@ -123,6 +150,7 @@ type ControlClient struct {
 	refusedCallback       StateCallback
 	configAppliedCallback ConfigAppliedCallback
 	playCueCallback       func(string)
+	identifyCallback      StateCallback
 	sendspinTokenCallback func() map[string]any
 	volumeSetCallback     VolumeSetCallback
 	muteSetCallback       StateCallback
@@ -140,8 +168,9 @@ type ControlClient struct {
 	wifiScanCallback        StateCallback
 	listenCallback          ListenCallback
 
-	conn   *websocket.Conn
-	connMu sync.Mutex
+	conn    *websocket.Conn
+	connTLS bool // conn is over wss; guarded by connMu
+	connMu  sync.Mutex
 
 	// registrations counts sessions that actually reached the controller.
 	// The reconnect loop reads it either side of connect() to tell "this
@@ -271,6 +300,7 @@ func (c *ControlClient) OnPending(cb StateCallback)               { c.pendingCal
 func (c *ControlClient) OnRefused(cb StateCallback)               { c.refusedCallback = cb }
 func (c *ControlClient) OnConfigApplied(cb ConfigAppliedCallback) { c.configAppliedCallback = cb }
 func (c *ControlClient) OnPlayCue(cb func(string))                { c.playCueCallback = cb }
+func (c *ControlClient) OnIdentify(cb StateCallback)              { c.identifyCallback = cb }
 func (c *ControlClient) OnVolumeSet(cb VolumeSetCallback)         { c.volumeSetCallback = cb }
 func (c *ControlClient) OnMuteSet(cb StateCallback)               { c.muteSetCallback = cb }
 func (c *ControlClient) OnEndpointRestart(cb func(string) bool)   { c.endpointRestartCallback = cb }
@@ -486,7 +516,7 @@ func (c *ControlClient) Run(ctx context.Context, data *DataClient) error {
 					targetIdx+1, passLen, targetAttempts+1, maxStaticAttempts, server.Addr)
 			} else {
 				// The list is exhausted for this pass: one bounded mDNS
-				// browse, never the indefinitely-retrying FindServer — that
+				// browse, never an indefinitely-retrying one — that
 				// would park the device there and defeat the point of
 				// having somewhere to fall through TO. maxMDNSAttempts (not
 				// maxStaticAttempts) below is what keeps this to one try.
@@ -688,6 +718,52 @@ func (c *ControlClient) Run(ctx context.Context, data *DataClient) error {
 	}
 }
 
+// Seams for the discovery tests.
+var (
+	browseOnce = discovery.FindServerOnce
+	reachable  = probeTCP
+)
+
+// findController is one discovery round when no static list is configured:
+// the last-known controller if it answers, else one mDNS browse. A round that
+// finds nothing returns an error, and Run waits and comes back here, so the
+// last-known address is tried again every round (#1081).
+//
+// It used to fall into discovery.FindServer, which browses forever. One
+// failed probe mid-outage then parked the device on mDNS for good, and mDNS
+// is often what a router restart leaves broken, so an Echo whose controller
+// came back at the same address stayed orange until power-cycled.
+//
+// The last-known address speeds up ordinary reconnects, and after a WiFi
+// network change it's what makes a controller on a different subnet
+// reachable at all (multicast rarely crosses subnets, so mDNS alone would
+// fail the change's reconnect gate and revert a working network). The probe
+// targets the plain port — it's a reachability check, not a plane choice;
+// connect() re-decides ws vs wss every dial.
+func (c *ControlClient) findController(ctx context.Context) (*discovery.ServerInfo, error) {
+	server := c.lastKnownServer()
+	if server != nil && server.TLSPort == 0 && loadLinkCreds().tlsConf != nil {
+		// CA installed but the cached endpoint predates the controller's TLS
+		// listener (e.g. controller upgraded, or an approval just installed
+		// credentials, mid-run). One fresh browse so the tls_port TXT is
+		// picked up; keep the cached endpoint if mDNS fails — after a WiFi
+		// change the controller can sit on another subnet where multicast
+		// doesn't reach.
+		if found, err := browseOnce(ctx); err == nil && found != nil {
+			server = found
+		}
+	}
+	if server != nil && reachable(server.Addr, 3*time.Second) {
+		log.Printf("[control] Last-known controller %s reachable — skipping mDNS", server.Addr)
+		return server, nil
+	}
+	found, err := browseOnce(ctx)
+	if err != nil || found == nil {
+		return nil, fmt.Errorf("no controller found via mDNS this round")
+	}
+	return found, nil
+}
+
 // staticHealthyDuration is how long a connection has to stay up before Run
 // treats it as a genuine recovery rather than a connect-then-drop flap. Set
 // comfortably above one keepalive round trip (wsPingInterval, 20s) so a
@@ -743,10 +819,14 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 	// restart.
 	creds := loadLinkCreds()
 	pairing := c.Pairing()
-	plan := dialPlan(creds.tlsConf != nil, server.TLSPort, pairing)
+	plan := dialPlan(creds.holdsCA(), creds.tlsPortFor(server.TLSPort), pairing)
 	if len(plan) == 0 {
-		// A CA and no TLS listener: plain would be a downgrade (pairing.go).
-		return false, fmt.Errorf("CA installed but %s advertises no tls_port — not dialling plain; hold the action button 5s to pair", server.Addr)
+		// A CA and no wss to dial: plain would be a downgrade (pairing.go).
+		// Say which cause, as this line is what a support bundle shows.
+		if creds.tlsConf == nil {
+			return false, fmt.Errorf("CA file unusable — not dialling plain; hold the action button 7s to pair")
+		}
+		return false, fmt.Errorf("CA installed but %s advertises no tls_port — not dialling plain; hold the action button 7s to pair", server.Addr)
 	}
 
 	var conn *websocket.Conn
@@ -874,7 +954,7 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 		// not is the one time it matters.
 		"audio_source": c.currentAudioSource(),
 		// Which board detection matched (pkg/board), "unknown" when none did.
-		// Unread by current controllers, so safe to add unnegotiated.
+		// The controller names the model in Home Assistant from it.
 		"board": board.IDOf(board.Current()),
 	}
 	// The running kernel, `uname -m` and `uname -r`. Generic across boards, and
@@ -966,10 +1046,12 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 
 	c.connMu.Lock()
 	c.conn = conn
+	c.connTLS = attempt.tls
 	c.connMu.Unlock()
 	defer func() {
 		c.connMu.Lock()
 		c.conn = nil
+		c.connTLS = false
 		c.connMu.Unlock()
 	}()
 
@@ -1056,7 +1138,7 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 			if c.micStartCallback != nil {
 				var msg controlMessage
 				_ = json.Unmarshal(raw, &msg)
-				c.micStartCallback(msg.LockMic)
+				c.micStartCallback(msg.LockMic, msg.micTimeout())
 			}
 
 		case "mic_stop":
@@ -1146,6 +1228,7 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 			var msg config.ConfigMessage
 			if err := json.Unmarshal(raw, &msg); err == nil {
 				cfg := config.Get()
+				before := cfg.Snapshot()
 				cfg.Apply(msg)
 				config.RecordReceived(raw)
 				// Persisted here rather than through OnConfigApplied,
@@ -1179,9 +1262,25 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 						}
 					}
 				}
-				snap := cfg.Snapshot() // read back under the config lock
-				log.Printf("[control] Config applied: vad_threshold=%.4f oww_threshold=%.2f",
-					snap.VadThreshold, snap.OwwThreshold)
+				// SSH, the same way: files for init. Keys before the flag, so
+				// turning both on in one push never finds the flag first.
+				if msg.SSHAuthorizedKeys != nil {
+					if changed, err := config.WriteSSHKeys(*msg.SSHAuthorizedKeys); err != nil {
+						log.Printf("[control] SSH keys refused: %v", err)
+					} else if changed {
+						log.Printf("[control] SSH keys updated")
+					}
+				}
+				if msg.SSHEnabled != nil {
+					if changed, err := config.WriteSSHEnabled(*msg.SSHEnabled); err != nil {
+						log.Printf("[control] SSH: %v", err)
+					} else if changed {
+						log.Printf("[control] SSH %s", map[bool]string{true: "on", false: "off"}[*msg.SSHEnabled])
+					}
+				}
+				// What moved, not a fixed pair of fields: printing only the
+				// two thresholds read as "only two keys applied" (#1334).
+				log.Printf("[control] Config applied: %s", config.ChangeSummary(before, cfg.Snapshot()))
 				if c.configAppliedCallback != nil {
 					c.configAppliedCallback(msg)
 				}
@@ -1281,6 +1380,14 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
 			}
 			if err := json.Unmarshal(raw, &cueMsg); err == nil && c.playCueCallback != nil {
 				c.playCueCallback(cueMsg.Cue)
+			}
+
+		case "identify":
+			// "Which Echo is this?" from the dashboard: the device takes the
+			// whole ring for a fixed time of its own (identify_ring). No payload
+			// and no duration, so a controller cannot hold the ring open.
+			if c.identifyCallback != nil {
+				c.identifyCallback()
 			}
 
 		case "sendspin_token_request":
@@ -1616,9 +1723,15 @@ func capabilities() []string {
 	// "response_level": this firmware can apply the configured relative gain
 	// to the voice plane before it is mixed with music (#636).
 	//
+	// "stock_sound": this firmware voices this board's speaker (#229) and
+	// keeps the bass guard on while it does, whatever bassGuardEnabled says,
+	// so the dashboard hides that switch. Only on a board with a Voicing; the
+	// jack still gets the plain chain.
+	//
 	// "pairing": this firmware asks to pair itself when its owner holds the
-	// action button 5 s (pairing.go). Without it the controller offers the
-	// admin a Pair action instead, since the device cannot ask.
+	// action button 7 s while not on the encrypted link (pairing.go).
+	// Without it the controller offers the admin a Pair action instead,
+	// since the device cannot ask.
 	//
 	// "ble_connect": this firmware can hold Bluetooth LE connections for the
 	// controller and speak GATT over them (#656), exchanging requests and
@@ -1626,110 +1739,67 @@ func capabilities() []string {
 	// a controller announcing the same feature, and only while
 	// bleProxyConnections is on.
 	//
+	// "identify_ring": this firmware handles the identify message (#860) by
+	// taking the whole ring for 30 s, above turns, replies, the mute ring and
+	// the volume arc. There is no fallback on a firmware without it: the
+	// dashboard shows the control disabled. The mute button's own LED is a
+	// separate GPIO and keeps showing mute.
+	//
 	// "sendspin": this firmware can be a Sendspin player (internal/sendspin),
 	// switched by sendspinEnabled. Whether it is running, and paired, is the
 	// sendspin status, for the aec_hw_ref reason.
-	caps := []string{"mic", "speaker", "leds", "led_anim", "buttons",
+	//
+	// "playback_start": this firmware reports when a voice stream begins
+	// playing (playback_started), rather than leaving the controller to
+	// estimate that moment from the first period it put on the socket — an
+	// estimate that leads the speaker by up to the prime window (#203). Only
+	// this side knows: the first period written to ALSA is the instant the
+	// barge-in threshold keys off and the level tap the meter ring renders is
+	// read. Old controllers ignore the message and keep estimating.
+	//
+	// "wake_word_2": this firmware scores a second wake word (owwModel2,
+	// owwThreshold2) on the same features and names the model that fired on
+	// oww_wake (#112). Without it the dashboard offers no second word (unless
+	// the controller scores the wake word) and says the firmware needs updating.
+	//
+	// "wake_clip": this firmware can send the ~2 s of audio before each of its
+	// own wakes, when wakeClipUpload is on for this Echo (wakeclip.go). Whether
+	// it IS on is listen_state's wakeClips.
+	caps := []string{"speaker", "leds", "led_anim", "buttons", "wake_word_2",
 		"oww_shadow", "oww_trigger", "button_hold", "audio_mix",
+		// Fork-eigene Fähigkeiten stehen hier neben upstreams; die Liste ist
+		// die VEREINIGUNG beider Seiten, weil eine fehlende Fähigkeit still
+		// ist: der Controller bietet das Bedienelement dann gar nicht an.
 		"aec_hw_ref", "mute_set", "output_chain", "oww_local_only",
-		"wake_cue", "pairing", "sendspin", "spotify",
-		// "airplay": this firmware knows how to run an AirPlay receiver. Same
-		// firmware-versus-binary split as "spotify" — airplay_status on the
-		// register message says whether shairport-sync is actually here.
-		"airplay",
-		// "airplay2": this firmware can run the AirPlay 2 receiver, which is
-		// a SECOND binary at a second path selected by `airplay2Enabled`.
-		//
-		// Separate from "airplay" for the `oww_shadow`/`oww_trigger` reason,
-		// and it is the same trap: the receiver shipped first, so there is
-		// firmware in the field that runs AirPlay, ignores this key, and has
-		// only one path to run from. Offering that firmware the setting is a
-		// control that saves, says "pushed", and changes nothing — while the
-		// controller goes on to install an AirPlay 2 binary at a path nothing
-		// will ever exec, and reports that install as a success.
-		//
-		// It says nothing about whether the AirPlay 2 BINARY is here; that is
-		// `airplay_status.ap2`, for the same "could it" vs "is it" reason
-		// spotify_status exists at all.
-		"airplay2",
-		// "audio_state": this firmware reports which source owns its music
-		// plane, so the controller can know that the Echo is audible when
-		// nothing of ours is playing. Spotify Connect, AirPlay and Sendspin
-		// all play from programs ON the device — the controller sends no
-		// frames and hears nothing — so without this the HA media_player
-		// reports idle over audible music, which is the warning that has sat
-		// in em_db.DEFAULT_DEVICE_CONFIG since Sendspin shipped.
-		//
-		// Separate from "sendspin"/"spotify"/"airplay" because those three
-		// shipped first: there is firmware in the field that runs all of them
-		// and cannot say so, and a controller reading "can play locally" as
-		// "will tell me it is playing" would advertise an entity that reads
-		// off through a whole album.
-		"audio_state",
-		// "endpoint_health": this firmware reports, on every stats tick,
-		// whether the streaming programs are ALIVE — not merely installed.
-		//
-		// A fourth capability where three would do, for `audio_state`'s
-		// reason turned on a different axis: "spotify" says the firmware can
-		// run librespot and `spotify_status` says the binary is on the
-		// device, and BOTH were true of a device that did not appear in any
-		// AirPlay picker for two hours because an orphan held its port. The
-		// dashboard needs to tell "this firmware is too old to say" from "it
-		// is not running", and those are the same absence without this.
-		"endpoint_health",
-		// "endpoint_restart": this firmware can re-execute a streaming
-		// endpoint so a replaced binary takes effect.
-		//
-		// Announced, not assumed, and the reason is the usual one turned
-		// sharp: an unknown control message is IGNORED, silently, at both
-		// ends. A controller that sent this to older firmware and reported
-		// "restarted, the new binary is live" would be making a specific
-		// claim about a process that is still executing the old inode —
-		// which is exactly the failure this whole message exists to end,
-		// with a reassuring sentence added on top.
-		"endpoint_restart",
-		// "gai_shim": this firmware preloads a getaddrinfo replacement into
-		// the streaming endpoints when it is installed and the base is emOS.
-		//
-		// Announced rather than inferred from base_os, and the distinction
-		// is the one this list keeps making: base_os says the device NEEDS
-		// the shim, and only a capability says the firmware will USE it.
-		// Reading the first as the second would have the controller install
-		// a library into a fleet whose firmware never preloads it, and then
-		// report Spotify as fixed — a specific claim about a program that
-		// still cannot resolve a name. The runtime half, whether the file is
-		// actually there, rides the register message as resolver_status, the
-		// same "could it" vs "is it" split as spotify against
-		// spotify_status.
-		"gai_shim",
-		// From upstream, 2026-10-05: the volume cue tone (#699), the level
-		// arc for a volume change that did not come from the buttons
-		// (#713), the voice response level (#716), which microphone the
-		// wake word listens on (#705/#730), HA turning the wake word off
-		// (#552), and a BLE connection held through the Echo (#656). Each
-		// one was checked for an implementation in this tree before being
-		// announced — a capability with no code behind it is the silent
-		// failure this whole list exists to prevent.
-		"volume_cue", "remote_volume_arc", "response_level", "wake_mic",
-		"wake_word_off", "ble_connect"}
+		"wake_cue", "volume_cue", "remote_volume_arc", "response_level",
+		"wake_mic", "pairing", "no_speech_timeout_s", "wake_word_off",
+		"sendspin", "identify_ring", "playback_start", "wake_clip",
+		"ble_connect",
+		// Die Streaming-Endpunkte dieses Forks. "spotify"/"airplay" sagen,
+		// dass die FIRMWARE einen Empfänger starten kann; ob die Binärdatei
+		// da ist, sagt spotify_status/airplay_status auf der Registrierung.
+		"spotify", "airplay", "airplay2",
+		// Diese Firmware meldet, welche Quelle ihre Musikebene besitzt —
+		// ohne das meldet der HA-media_player idle über hörbarer Musik.
+		"audio_state", "endpoint_health", "endpoint_restart", "gai_shim",
+	}
+	if MicUnavailable() == "" {
+		caps = append(caps, "mic")
+	}
+	if board.CurrentLayout().Speaker.Voicing != nil {
+		caps = append(caps, "stock_sound")
+	}
 	if als.Present() {
 		caps = append(caps, "ambient_light")
 	}
-	// "jack_detect": this device can tell whether something is plugged into
-	// the headphone jack. Conditional like ambient_light and for the same
-	// reason — it is a property of the BOARD, not of the firmware, and
-	// jack.Inserted() answers "not inserted" for hardware that is simply
-	// absent, so nothing downstream can tell the two apart from the value.
-	//
-	// It is what gates the bass-guard-on-jack bypass (#231), which needs
-	// BOTH this and output_chain: knowing the plug position is useless
-	// without running the chain, and running the chain is useless without
-	// knowing the plug position. The controller can never supply the second
-	// half itself — no device reports the plug position to it — so on
-	// firmware missing either, the setting is offered disabled rather than
-	// saved into a key nothing reads.
 	if jack.Present() {
 		caps = append(caps, "jack_detect")
+	}
+	if thermalReadable() {
+		caps = append(caps, "thermal")
+	}
+	if sshAvailable() {
+		caps = append(caps, "ssh")
 	}
 	return caps
 }
@@ -1858,6 +1928,25 @@ func (c *ControlClient) SendWifiResult(ok bool, ssid, errMsg string) {
 	})
 }
 
+// SendPlaybackStarted reports that a voice stream has begun playing: the
+// first period of it written to ALSA (#203).
+//
+// It exists because the controller can only see when audio was SENT — a socket
+// write completes near-instantly however slow the link is, and the device
+// deliberately holds a new stream until roughly a second is queued
+// (primePeriods, pcm_speaker.go) or EOS arrives. So the controller's estimate
+// of "the user is hearing this now" leads the speaker by up to the prime
+// window; the ALSA write is the only place that knows.
+//
+// No payload, deliberately. The device's wall clock is not trustworthy before
+// NTP, as for every other event reported from here, and a stream id would be
+// state this one-message-per-playback report does not need: the device starts
+// one stream at a time and reports in that order. Safe for concurrent use —
+// silently drops if not connected.
+func (c *ControlClient) SendPlaybackStarted() {
+	_ = c.writeJSON(map[string]string{"type": "playback_started"})
+}
+
 // SendPlaybackStats reports one completed speaker stream: periods played,
 // mid-stream underruns, and the delivery-margin fields (buffer low-water
 // mark, prime wait, arrival span and worst arrival gap) that say how close
@@ -1941,7 +2030,7 @@ func (c *ControlClient) SendOwwShadowCross(score float32, ageMs int64) {
 //
 // level is how loud the wake word was here (wakelevel.go), nil if its frames
 // had already left the ring; the controller logs it with the capture time.
-func (c *ControlClient) SendOwwWake(score, threshold float32, capturedAt time.Time,
+func (c *ControlClient) SendOwwWake(model string, score, threshold float32, capturedAt time.Time,
 	session uint32, floor float64, barge bool, level *WakeLevel) {
 	msg := map[string]interface{}{
 		"type":         "oww_wake",
@@ -1949,6 +2038,11 @@ func (c *ControlClient) SendOwwWake(score, threshold float32, capturedAt time.Ti
 		"threshold":    threshold,
 		"ageMs":        time.Since(capturedAt).Milliseconds(),
 		"capturedMono": MonoMs(capturedAt),
+	}
+	// Which wake word fired (#112, capability wake_word_2): the model as the
+	// config named it, so the controller sends HA that word's phrase.
+	if model != "" {
+		msg["model"] = model
 	}
 	if session != 0 {
 		msg["session"] = session
@@ -1966,8 +2060,11 @@ func (c *ControlClient) SendOwwWake(score, threshold float32, capturedAt time.Ti
 // stream — the "is it" to oww_local_only's "could it". Sent on every change
 // and after every ack, since the controller keeps no memory of it across a
 // reconnect.
-func (c *ControlClient) SendListenState(state, reason string) error {
-	msg := map[string]interface{}{"type": "listen_state", "state": state}
+// wakeClips says each wake also sends the audio before it (wakeclip.go), which
+// the dashboard must show beside "listening privately".
+func (c *ControlClient) SendListenState(state, reason string, wakeClips bool) error {
+	msg := map[string]interface{}{"type": "listen_state", "state": state,
+		"wakeClips": wakeClips}
 	if reason != "" {
 		msg["reason"] = reason
 	}
@@ -2026,10 +2123,18 @@ const FeatureBleConnect = "ble_connect"
 // deaf.
 const FeatureListenSession = "listen_session"
 
+// FeatureWakeClip is announced by a controller that stores wake clips
+// (frameTypeWakeClip). Without it none are kept or sent.
+const FeatureWakeClip = "wake_clip"
+
 // FeatureOutputChain is announced by a controller that sends this device's
 // audio UNPROCESSED and leaves EQ, bass guard and limiter to the device.
 // Absent, the controller is still processing and the device must not.
 const FeatureOutputChain = "output_chain"
+
+// FeatureOpusTurns is announced by a controller that can decode turn audio
+// sent as Opus (frameTypeOpus). Absent, turns go up as raw PCM.
+const FeatureOpusTurns = "opus_turns"
 
 // SendBleAdverts forwards a batch of BLE advertisements to the controller
 // (bluetooth_proxy path). adverts is marshalled as-is — []bluetooth.Advert,

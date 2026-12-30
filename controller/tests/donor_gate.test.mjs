@@ -42,10 +42,13 @@ function liftFunction(name) {
   return src.slice(start, i + 1);
 }
 
+// _amonetLk is a top-level arrow, not a function declaration.
+const amonetLk = src.slice(src.indexOf("const _amonetLk = ("),
+                           src.indexOf("\n};", src.indexOf("const _amonetLk = (")) + 3);
 const names = ["_emosSystemFiles", "_donorProbeScript", "parseDonorProbe",
                "_kernelArchOf", "donorVerdict"];
 const mod = await import("data:text/javascript;base64," + Buffer.from(
-  names.map(liftFunction).join("\n") + `\nexport { ${names.join(", ")} };`
+  [amonetLk, ...names.map(liftFunction)].join("\n") + `\nexport { ${names.join(", ")} };`
 ).toString("base64"));
 const { _emosSystemFiles, _donorProbeScript, parseDonorProbe, _kernelArchOf,
         donorVerdict } = mod;
@@ -65,7 +68,7 @@ const FILES = _emosSystemFiles();
   // the files are the same relative paths). Firmware and the linker are loaded
   // by the kernel and by every dynamic binary, not named by init, so they are
   // checked by directory.
-  for (const gen of [5, 6]) {
+  for (const gen of [5, 6, "donut"]) {
     for (const f of FILES[gen]) {
       if (f === "bin/linker") continue;
       const named = f.includes("firmware/")
@@ -78,6 +81,12 @@ const FILES = _emosSystemFiles();
         !FILES[6].includes("bin/wpa_supplicant"));
   check("both generations need e2fsck, which checks /data every boot",
         FILES[5].includes("bin/e2fsck") && FILES[6].includes("bin/e2fsck"));
+  // The donut's FireOS 6 has no ext4 checker; emOS's own payload carries it
+  // (#1182), so requiring Amazon's would refuse every donut.
+  check("the donut does not require Amazon's e2fsck", !FILES.donut.includes("bin/e2fsck"));
+  check("the donut's WiFi is the SDIO modules, not biscuit's MT6620 tools",
+        FILES.donut.some(f => f.endsWith("wlan_mt76x8_sdio.ko"))
+        && !FILES.donut.some(f => f.includes("wmt_")));
 }
 
 // ── the probe script ────────────────────────────────────────────────────────
@@ -90,14 +99,14 @@ const FILES = _emosSystemFiles();
         s.includes("/dev/block/platform/*/by-name") && s.includes("/dev/block/by-name"));
   check("never needs od on the device (TWRP 3.2.3 read expdb as unreadable through it)",
         !s.includes(" od "));
-  check("resolves expdb and both system partitions through the same lookup",
-        s.includes("$(part expdb)") && s.includes("$(part system_$x)"));
+  check("resolves lk_a and both system partitions through the same lookup",
+        s.includes("$(part lk_a)") && s.includes("$(part system_$x)"));
   check("reads BOTH system partitions", s.includes("for x in a b"));
   check("mounts read-only", s.includes("mount -o ro"));
   check("tests files are non-empty, not merely present", s.includes('[ -s "$R/$f" ]'));
   check("checks the nested (FireOS 6) layout before the root one",
         s.indexOf("$M/system/build.prop") < s.indexOf('"$M/build.prop"'));
-  for (const f of new Set([...FILES[5], ...FILES[6]])) {
+  for (const f of new Set(Object.values(FILES).flat())) {
     check(`asks about ${f}`, s.includes(f));
   }
   check("ends with a sentinel, so a cut-off probe is not a clean one",
@@ -113,7 +122,7 @@ function sysLines(x, { node = `/dev/block/mmcblk0p1${x === "a" ? 3 : 4}`, mount 
   if (mount !== "ok") return out;
   out.push(`SYS_${x}_layout=${layout}`, `SYS_${x}_release=${release}`,
            `SYS_${x}_name=${name}`, `SYS_${x}_incremental=${build}`);
-  for (const f of new Set([...FILES[5], ...FILES[6]])) {
+  for (const f of new Set(Object.values(FILES).flat())) {
     out.push(`FILE_${x} ${f} ${files.includes(f) && !missing.includes(f) ? "yes" : "no"}`);
   }
   return out;
@@ -122,17 +131,19 @@ const FOS6 = { layout: "nested", release: "7.1.2", name: "Fire OS 6.5.7.4 (NS657
                files: FILES[6] };
 const FOS5 = { layout: "root", release: "5.1.1", name: "Fire OS 5.5.5.4 (680767620)",
                files: FILES[5] };
-function probe({ expdb = "88168858", twrp = "3.7.0_9-0", a = FOS6, b = FOS6, done = true }) {
-  const lines = [`EXPDB=${expdb}`, `TWRP=${twrp}`, ...sysLines("a", a), ...sysLines("b", b)];
+const LK_V1 = "8816885824790500";  // amonet 1's lk.bin: MTK magic, then the image length, 358,692
+const LK_V2 = "88168858407b0500";  // amonet v2.0.0's lk.bin: MTK magic, then the image length, 359,232
+function probe({ lk = LK_V2, twrp = "3.7.0_9-0", a = FOS6, b = FOS6, done = true }) {
+  const lines = [`LK=${lk}`, `TWRP=${twrp}`, ...sysLines("a", a), ...sysLines("b", b)];
   if (done) lines.push("_DONORPROBE_OK");
   return parseDonorProbe(lines.join("\n"));
 }
 
 {
   const p = probe({});
-  check("parses the unlock evidence", p.expdb === "88168858" && p.twrp === "3.7.0_9-0");
-  check("parses where expdb is", parseDonorProbe("EXPDBDEV=/dev/block/mmcblk0p7\n").expdbDev
-        === "/dev/block/mmcblk0p7");
+  check("parses the unlock evidence", p.lk === LK_V2 && p.twrp === "3.7.0_9-0");
+  check("parses where lk_a is", parseDonorProbe("LKDEV=/dev/block/mmcblk0p10\n").lkDev
+        === "/dev/block/mmcblk0p10");
   check("parses a system slot", p.sys.a.layout === "nested" && p.sys.a.release === "7.1.2"
         && p.sys.a.files["vendor/bin/wmt_loader"] === "yes");
   check("a probe without its sentinel is incomplete", !probe({ done: false }).complete);
@@ -185,24 +196,24 @@ const armB = [{ name: "boot_b", arch: "arm" }];
         && r.confirmed.some(l => l.includes("boot_b")));
 }
 {
-  const r = v(probe({ expdb: "00000000", twrp: "3.2.3-0", a: FOS5, b: FOS5 }), "v1",
+  const r = v(probe({ lk: LK_V1, twrp: "3.2.3-0", a: FOS5, b: FOS5 }), "v1",
               [{ name: "the boot image", arch: "arm64" }]);
   check("amonet 1, FireOS 5 in both slots, 64-bit kernel: accepted", r.ok && r.gen === 5);
 }
 {
-  const bboe = (twrp, layout = "v1") => v(probe({ expdb: "00000000", twrp, a: FOS5, b: FOS5 }),
+  const bboe = (twrp, layout = "v1") => v(probe({ lk: LK_V1, twrp, a: FOS5, b: FOS5 }),
                                           layout, [{ name: "the boot image", arch: "arm64" }]);
-  check("amonet 1 with dot_firmware.py's TWRP 3.7.0_9-bboe2: accepted",
+  check("amonet 1 with firebreak's TWRP 3.7.0_9-bboe2: accepted",
         bboe("3.7.0_9-bboe2").ok && bboe("3.7.0_9-bboe2").gen === 5);
   check("a bboe TWRP on a v2 partition layout: refused", !bboe("3.7.0_9-bboe2", "v2").ok);
-  check("a bboe TWRP with amonet 2's expdb: refused",
+  check("a bboe TWRP with amonet 2's LK: refused",
         !v(probe({ twrp: "3.7.0_9-bboe2" }), "v2", armB).ok);
   check("v2's own TWRP 3.7.0_9-0 on amonet 1: still refused", !bboe("3.7.0_9-0").ok);
 }
 {
   // C95, 2026-09-25: amonet 1, FireOS 5 in system_a, FireOS 6 in system_b. The
   // image mounts system_a only, so system_b is reported and cannot block.
-  const v1 = (a, b) => v(probe({ expdb: "00000000", twrp: "3.2.3-0", a, b }), "v1",
+  const v1 = (a, b) => v(probe({ lk: LK_V1, twrp: "3.2.3-0", a, b }), "v1",
                          [{ name: "the boot image", arch: "arm64" }]);
   const r = v1(FOS5, FOS6);
   check("C95: amonet 1 with FireOS 6 in the unused system_b is accepted", r.ok && r.gen === 5);
@@ -233,12 +244,16 @@ const armB = [{ name: "boot_b", arch: "arm" }];
 }
 {
   const r = v(probe({ twrp: "3.2.3-0" }), "v2", armB);
-  check("expdb says amonet 2 but TWRP says amonet 1: refused", !r.ok
+  check("lk_a says amonet 2 but TWRP says amonet 1: refused", !r.ok
         && r.reason.includes("does not add up"));
 }
 {
-  const r = v(probe({ expdb: "00000000" }), "v2", armB);
-  check("TWRP 3.7 but no amonet 2 bootloader in expdb: refused", !r.ok);
+  const r = v(probe({ lk: LK_V1 }), "v2", armB);
+  check("TWRP 3.7 but amonet 1's LK in lk_a: refused", !r.ok);
+  const r0 = v(probe({ lk: "0000000000000000", twrp: "3.2.3-0", a: FOS5, b: FOS5 }), "v1",
+               [{ name: "the boot image", arch: "arm64" }]);
+  check("an LK that is neither amonet's: refused, not read as amonet 1",
+        !r0.ok && r0.reason.includes("neither amonet's LK"));
 }
 {
   const r = v(probe({}), "v1", armB);
@@ -250,10 +265,10 @@ const armB = [{ name: "boot_b", arch: "arm" }];
   check("TWRP 3.7.10 is not 3.7.0", !v(probe({ twrp: "3.7.10" }), "v2", armB).ok);
 }
 {
-  const ru = v(probe({ expdb: "" }), "v2", armB);
-  check("expdb unreadable: refused", !ru.ok);
+  const ru = v(probe({ lk: "" }), "v2", armB);
+  check("lk_a unreadable: refused", !ru.ok);
   check("an unreadable fact is reported as the wizard's failure, not the unlock's",
-        ru.reason.includes("could not read the expdb") && ru.reason.includes("Try this step again")
+        ru.reason.includes("could not read the lk_a") && ru.reason.includes("Try this step again")
         && !/unlock completed/.test(ru.reason));
   const rd = v(probe({ twrp: "3.2.3-0" }), "v2", armB);
   check("a disagreement names the combinations that are built for",
@@ -281,6 +296,56 @@ const armB = [{ name: "boot_b", arch: "arm" }];
   // A FireOS 6 release number with a FireOS 5 layout is not FireOS 6.
   const r = v(probe({ a: { ...FOS6, layout: "root" } }), "v2", armB);
   check("release and layout must BOTH say FireOS 6", !r.ok);
+}
+
+// ── radar (Echo 2nd gen): one unlock, FireOS 6 only ────────────────────────
+{
+  const r = (p, layout, heads) => donorVerdict({ probe: p, layout, heads, files: FILES,
+                                                 board: "radar" });
+  const armBoth = [{ name: "boot_a", arch: "arm" }, { name: "boot_b", arch: "arm" }];
+  // 035T's lk_a head (2026-10-23): MTK magic and a length neither amonet-biscuit has.
+  const RADAR_LK = "88168858f86f0500";
+  const ok = r(probe({ lk: RADAR_LK }), "v2", armBoth);
+  check("radar with FireOS 6 in both slots builds, as generation 6", ok.ok && ok.gen === 6);
+  check("radar does not need lk_a to be readable", r(probe({ lk: "" }), "v2", armBoth).ok);
+  check("radar's LK is never read as amonet-biscuit's",
+        !donorVerdict({ probe: probe({ lk: RADAR_LK }), layout: "v2", heads: armBoth,
+                        files: FILES }).ok);
+  check("radar still needs FireOS 6 in BOTH slots",
+        !r(probe({ lk: RADAR_LK, b: FOS5 }), "v2", armBoth).ok);
+  check("radar refuses a 64-bit kernel",
+        !r(probe({ lk: RADAR_LK }), "v2", [{ name: "boot_a", arch: "arm64" }]).ok);
+  check("radar refuses amonet-biscuit's _x layout", !r(probe({ lk: RADAR_LK }), "v1", armBoth).ok);
+  check("radar still needs the TWRP version", !r(probe({ lk: RADAR_LK, twrp: "" }), "v2", armBoth).ok);
+  const bad = r(probe({ lk: RADAR_LK, b: FOS5 }), "v2", armBoth);
+  check("radar's refusal names the Echo 2nd gen", /Echo 2nd gen/.test(bad.reason));
+}
+
+// ── donut (Echo Dot 3rd gen): kaeru, FireOS 6 on a 64-bit kernel ──────────
+{
+  const d = (p, layout, heads) => donorVerdict({ probe: p, layout, heads, files: FILES,
+                                                 board: "donut" });
+  const DONUT6 = { ...FOS6, name: "Fire OS 6.5.7.5 (NS6575/8344)", files: FILES.donut };
+  const arm64Both = [{ name: "boot_a", arch: "arm64" }, { name: "boot_b", arch: "arm64" }];
+  const p = (o = {}) => probe({ lk: "", a: DONUT6, b: DONUT6, ...o });
+  const ok = d(p(), "v2", arm64Both);
+  check("donut with FireOS 6 in both slots and 64-bit kernels builds, as generation 6",
+        ok.ok && ok.gen === 6);
+  check("donut does not need lk_a to be readable (kaeru, not amonet)", ok.ok);
+  check("donut refuses a 32-bit kernel",
+        !d(p(), "v2", [{ name: "boot_a", arch: "arm" }, { name: "boot_b", arch: "arm64" }]).ok);
+  const nomod = d(p({ a: { ...DONUT6, missing: ["lib/modules/wlan_mt76x8_sdio.ko"] } }), "v2", arm64Both);
+  check("donut refuses a /system without the SDIO WiFi module",
+        !nomod.ok && /wlan_mt76x8_sdio\.ko/.test(nomod.reason));
+  check("donut still needs FireOS 6 in BOTH slots", !d(p({ b: FOS5 }), "v2", arm64Both).ok);
+  check("donut refuses amonet-biscuit's _x layout", !d(p(), "v1", arm64Both).ok);
+  check("donut still needs the TWRP version", !d(p({ twrp: "" }), "v2", arm64Both).ok);
+  check("without its board, a donut is not built as biscuit",
+        !donorVerdict({ probe: p(), layout: "v2", heads: arm64Both, files: FILES }).ok);
+  const bad = d(p({ b: FOS5 }), "v2", arm64Both);
+  check("donut's refusal names the Echo Dot 3rd gen", /Echo Dot 3rd gen/.test(bad.reason));
+  const k32 = d(p(), "v2", [{ name: "boot_a", arch: "arm" }, { name: "boot_b", arch: "arm64" }]);
+  check("donut's kernel refusal says 64-bit is what it runs", /64-bit kernel an Echo Dot 3rd gen/.test(k32.reason));
 }
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }

@@ -130,6 +130,8 @@ func FindServerWith(ctx context.Context, recheck func(context.Context) *ServerIn
 // FindServerOnce is a single browse round with no retry loop — for
 // callers that want fresher TXT data (e.g. a tls_port that appeared after
 // the endpoint was cached) but have a working fallback if mDNS fails.
+// FindServerOnce is a single browse round with no retry loop. The caller
+// retries, so it can try other addresses between browses (#1081).
 func FindServerOnce(ctx context.Context) (*ServerInfo, error) {
 	return browse(ctx)
 }

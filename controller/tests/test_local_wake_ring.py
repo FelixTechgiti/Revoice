@@ -11,6 +11,8 @@ the config push, and the device draws it before reporting the crossing.
 import re
 from pathlib import Path
 
+import _sources
+
 CONTROLLER = Path(__file__).resolve().parents[1]
 ROOT = CONTROLLER.parent
 
@@ -18,10 +20,12 @@ ROOT = CONTROLLER.parent
 def test_the_controller_pushes_the_listening_anim_at_registration():
     src = (CONTROLLER / "em_controller.py").read_text()
     block = src[src.index("device.led_scene     = em_scenes.resolve(config)"):]
-    block = block[:2000]
-    assert '"listeningAnim"' in block, \
+    assert "em_leds.ring_on_connect(device)" in block[:200], \
+        "registration must hand the ring over right after resolving the scene"
+    body = _sources.def_source("ring_on_connect")
+    assert '"listeningAnim"' in body, \
         "registration must hand the device its listening animation"
-    assert "led_anim_capable" in block, \
+    assert "led_anim_capable" in body, \
         "firmware without local animation must keep the old behaviour"
 
 
@@ -32,7 +36,7 @@ def test_the_controller_updates_it_on_a_live_scene_change():
     'mirrored at registration but not live' shape test_config_mirrors
     exists for.
     """
-    src = (CONTROLLER / "em_api.py").read_text()
+    src = _sources.def_source("apply_live_config")
     body = src[src.index("live.led_scene = em_scenes.resolve(effective)"):]
     # Bounded by the END OF THE ENCLOSING FUNCTION, not by a byte count — the
     # same slow leak test_config_mirrors.py documents. A fixed 1200 characters
@@ -49,7 +53,7 @@ def test_the_device_draws_locally_before_reporting_the_crossing():
     src = (ROOT / "device" / "cmd" / "server.go").read_text()
     fn = src[src.index("func onWakeCrossing"):]
     fn = fn[:fn.index("\nfunc ", 1)]
-    draw = fn.index("srv.StartAnim(spec)")
+    draw = fn.index("srv.StartProvisional(spec)")
     send = fn.index("cc.SendOwwWake(")
     assert draw < send, \
         "the local draw must precede the report - drawing after is the bug"
@@ -57,8 +61,16 @@ def test_the_device_draws_locally_before_reporting_the_crossing():
     # and muted crossings keep their existing paths.
     assert fn.index("OnDeviceOn") < draw, \
         "shadow-mode crossings must not light the turn ring"
-    assert "IsMuted()" in fn[:fn.index("srv.StartAnim(spec)")], \
+    assert "IsMuted()" in fn[:fn.index("srv.StartProvisional(spec)")], \
         "a muted crossing is suppressed, not announced"
+
+
+def test_a_session_the_echo_ends_itself_puts_its_ring_out():
+    """A wake nobody answered closed the mic after 3s and stayed green for the
+    ring's 30s TTL (VVV, 2026-12-24)."""
+    src = (ROOT / "device" / "cmd" / "server.go").read_text()
+    cb = src[src.index("dataClient.OnListenEnd("):]
+    assert "s.ClearProvisional()" in cb[:cb.index("\n\t})")]
 
 
 def test_the_go_config_message_carries_the_field():
@@ -87,8 +99,7 @@ def test_the_arbitration_loser_gets_its_ring_put_back_to_rest():
     make an arbitration this device lost look like the light had been
     switched off.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
-    src = src[src.index("async def _stream_listen"):]
+    src = _sources.def_source("_stream_listen")
     branch = src[src.index("if not serves or won_by != device.device_id:"):]
     # The no-HA sub-branch ends at its own `continue`; ceding is what follows.
     stand = branch.index("if not serves:")
@@ -99,15 +110,15 @@ def test_the_arbitration_loser_gets_its_ring_put_back_to_rest():
         line for line in cede.splitlines() if not line.lstrip().startswith("#")
     )
     assert "leds_idle(device)" in code, \
-        "a ceding device must be told to repaint its ring"
-    assert "_leds_turn_end" not in code, \
-        "the loser had no turn, so it gets rest, not an outcome cue"
+        "a ceding device must be put back to rest (leds_idle, not leds_off: HA's light owns the resting colour)"
+    assert "leds_turn_end" not in code, \
+        "the loser had no turn, so it gets plain off, not an outcome cue"
 
     # And the two exits must stay distinguishable: the stand-down path is the
     # one that cues, and reading it as a cede would take the cue away exactly
     # on a multi-device fleet, which is how this was reported.
     standdown = branch[stand:branch.index("continue", stand)]
-    assert "_leds_turn_end(device)" in standdown, \
+    assert "em_leds.leds_turn_end(device)" in standdown, \
         "a device with no HA cues its state whether or not another Echo won"
 
 
@@ -115,18 +126,12 @@ def test_the_private_path_darkens_a_loser_and_cues_a_device_with_no_ha():
     """The same two exits on the private-listening path (docs/listening.md),
     which returns where the stream path continues. Both must also close the
     session, or the Echo keeps sending until its own ack timeout."""
-    src = (CONTROLLER / "em_controller.py").read_text()
-    body = src[src.index("async def _private_wake_turn"):]
-    body = body[:body.index("\nasync def ")]
+    body = _sources.def_source("_private_wake_turn")
     branch = body[body.index("if not serves or won_by != device.device_id:"):]
     branch = branch[:branch.index("await device.listen_ack(session)")]
     code = "\n".join(l for l in branch.splitlines() if not l.lstrip().startswith("#"))
     assert "listen_close(session" in code
     standdown = code[code.index("if not serves:"):code.index("else:")]
     cede = code[code.index("else:"):]
-    assert "_leds_turn_end(device)" in standdown
-    # leds_idle, not leds_off: on this fork the ring's resting state belongs
-    # to Home Assistant's light entity, so a ceding Echo hands the ring BACK
-    # rather than switching it off — see test_ring_light.py, which fails on a
-    # bare leds_off anywhere outside leds_idle itself.
-    assert "leds_idle(device)" in cede and "_leds_turn_end" not in cede
+    assert "em_leds.leds_turn_end(device)" in standdown
+    assert "leds_idle(device)" in cede and "leds_turn_end" not in cede

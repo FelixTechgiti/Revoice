@@ -1,446 +1,368 @@
 package outchain
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/binary"
+	"encoding/json"
+	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/wilbowes/EchoMuse/pkg/board"
 )
 
-const testRate = 48000
+// vectorParams is the manifest's parameter object, as em_db names the keys.
+type vectorParams struct {
+	Bands            []float64 `json:"bands"`
+	Loudness         bool      `json:"loudness"`
+	GuardEnabled     bool      `json:"guardEnabled"`
+	GuardDb          float64   `json:"guardDb"`
+	LimiterEnabled   bool      `json:"limiterEnabled"`
+	LimiterThreshold float64   `json:"limiterThreshold"`
+	LimiterRelease   float64   `json:"limiterRelease"`
+	StockSound       bool      `json:"stockSound"`
+}
 
-func sine(n int, amp, freq float64) []float64 {
-	out := make([]float64, n)
+func (v vectorParams) params() Params {
+	p := Params{
+		Loudness:           v.Loudness,
+		GuardEnabled:       v.GuardEnabled,
+		GuardDb:            v.GuardDb,
+		LimiterEnabled:     v.LimiterEnabled,
+		LimiterThresholdDb: v.LimiterThreshold,
+		LimiterReleaseMs:   v.LimiterRelease,
+		StockSound:         v.StockSound,
+	}
+	copy(p.Bands[:], v.Bands)
+	return p
+}
+
+type vectorCase struct {
+	Name       string `json:"name"`
+	Chunk      int    `json:"chunk"`
+	SampleRate int    `json:"sampleRate"`
+	Chunks     int    `json:"chunks"`
+	Schedule   [][2]json.RawMessage
+	Stats      struct {
+		GuardReductionDb   float64 `json:"guardReductionDb"`
+		LimiterReductionDb float64 `json:"limiterReductionDb"`
+		Clipped            uint64  `json:"clipped"`
+		ClippedBypassed    uint64  `json:"clippedBypassed"`
+	} `json:"stats"`
+}
+
+func readS16(t *testing.T, path string) []int16 {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]int16, len(raw)/2)
 	for i := range out {
-		out[i] = amp * math.Sin(2*math.Pi*freq*float64(i)/testRate)
+		out[i] = int16(binary.LittleEndian.Uint16(raw[i*2:]))
 	}
 	return out
 }
 
-func flatBands() [NumBands]float64 { return [NumBands]float64{} }
-
-func boostBands(db float64) [NumBands]float64 {
-	var b [NumBands]float64
-	for i := range b {
-		b[i] = db
+func stereo(mono []int16) []byte {
+	buf := make([]byte, len(mono)*4)
+	for i, s := range mono {
+		binary.LittleEndian.PutUint16(buf[i*4:], uint16(s))
+		binary.LittleEndian.PutUint16(buf[i*4+2:], uint16(s))
 	}
-	return b
+	return buf
 }
 
-// worstStep is the largest sample-to-sample jump in a signal. A click IS a
-// discontinuity, so this is the measurement that decides whether one happened
-// — not a listening test, and not an eyeball on a plot.
-func worstStep(x []float64) (float64, int) {
-	worst, at := 0.0, 0
-	for i := 1; i < len(x); i++ {
-		if d := math.Abs(x[i] - x[i-1]); d > worst {
-			worst, at = d, i
-		}
-	}
-	return worst, at
-}
-
-// THE TESTS THIS WHOLE FILE EXISTS FOR (R4, section 8.3).
+// TestMatchesControllerChain holds the port to em_eq/em_mbc/em_limiter on
+// vectors the Python generated (testdata/gen_vectors.py), period by period,
+// with every parameter change applied where the device would apply it.
 //
-// FIRST, WHAT ACTUALLY CLICKS — measured 2026-08-22, because the answer was
-// not what I assumed and half the obvious probes detect nothing:
-//
-//	signal        change                       raw step   fade step   peak
-//	60Hz @20000   loudness on (state reset)      53351        6144    72863
-//	60Hz @20000   all bands 0 -> +12             61469        7759   113938
-//	60Hz @20000   low shelf +12 -> -12            1065         578    80607
-//	1kHz @8000    any of the above              at or below the signal's own slope
-//
-// Two things follow. A parameter change is only audible as a discontinuity
-// when the FILTER STATE holds real energy — a low-frequency signal at level —
-// and it is worst where the reference DROPS that state, which it does on a
-// section-count change (toggling loudness moves 8 sections to 9). At 53351
-// against a peak of 72863 that is a step of 73% of the signal, which is not a
-// subtle artefact.
-//
-// It also means the state-reset quirk this port deliberately reproduces from
-// em_eq (see EQ.SetBands) is the single worst offender, and the crossfade is
-// exactly what makes reproducing it safe.
-//
-// A 1kHz tone detects none of this, which is why the first version of these
-// tests passed while measuring nothing.
-
-// clickProbe is the signal and transition that reveal the artefact: enough
-// low-frequency energy to load the biquad states, and a change that discards
-// them.
-func clickProbe() (src []float64, from, to Params, chunk, at int) {
-	chunk, at = 2048, 6
-	src = sine(chunk*12, 20000, 60)
-	var bands [NumBands]float64
-	bands[0] = 12
-	from = Params{Bands: bands}
-	to = Params{Bands: bands, Loudness: true} // 8 -> 9 sections: state reset
-	return
-}
-
-func runSource(src []float64, chunk int, step func(i int), proc func([]float64) []float64) []float64 {
-	var out []float64
-	for i := 0; i*chunk < len(src); i++ {
-		step(i)
-		buf := append([]float64(nil), src[i*chunk:min((i+1)*chunk, len(src))]...)
-		out = append(out, proc(buf)...)
+// Tolerance is ONE LSB on a handful of samples, and it exists for one
+// reason: numpy vectorises the release recursions as a sheared running
+// minimum and computes 10**x its own way, so the float64 gain differs from
+// ours in the last bits, and a sample sitting on an integer boundary can
+// truncate either side of it. Anything larger is a behaviour difference.
+func TestMatchesControllerChain(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "vectors.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return out
-}
-
-// The premise, asserted rather than assumed: without smoothing, this change
-// IS a click. If the stages ever stop producing one, the crossfade has stopped
-// being necessary and should be deleted rather than kept for appearances.
-func TestStateResetClicksWithoutTheCrossfade(t *testing.T) {
-	src, from, to, chunk, at := clickProbe()
-	raw := newStages(testRate, from)
-	out := runSource(src, chunk, func(i int) {
-		if i == at {
-			raw.eq.SetBands(to.Bands[:], to.Loudness)
-		}
-	}, raw.process)
-
-	lo, hi := chunk*(at-1), chunk*(at+3)
-	step, where := worstStep(out[lo:min(hi, len(out))])
-	peak := 0.0
-	for _, v := range out[lo:min(hi, len(out))] {
-		peak = math.Max(peak, math.Abs(v))
+	var cases []vectorCase
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("raw swap: worst step %.0f at %d, peak %.0f (%.0f%% of peak)",
-		step, where+lo, peak, step/peak*100)
-	if step < peak*0.4 {
-		t.Errorf("raw coefficient swap produced only %.0f against a peak of %.0f — "+
-			"the premise for the crossfade no longer holds", step, peak)
+	if len(cases) == 0 {
+		t.Fatal("no vectors")
 	}
-}
 
-// And the crossfade removes it.
-func TestCrossfadeRemovesTheClick(t *testing.T) {
-	src, from, to, chunk, at := clickProbe()
+	for _, vc := range cases {
+		t.Run(vc.Name, func(t *testing.T) {
+			in := readS16(t, filepath.Join("testdata", vc.Name+".in.s16.gz"))
+			want := readS16(t, filepath.Join("testdata", vc.Name+".out.s16.gz"))
+			if len(in) != vc.Chunks*vc.Chunk || len(want) != len(in) {
+				t.Fatalf("vector lengths: in=%d want=%d, expected %d",
+					len(in), len(want), vc.Chunks*vc.Chunk)
+			}
 
-	raw := newStages(testRate, from)
-	rawOut := runSource(src, chunk, func(i int) {
-		if i == at {
-			raw.eq.SetBands(to.Bands[:], to.Loudness)
-		}
-	}, raw.process)
+			sched := map[int]Params{}
+			for _, e := range vc.Schedule {
+				var at int
+				var vp vectorParams
+				if err := json.Unmarshal(e[0], &at); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(e[1], &vp); err != nil {
+					t.Fatal(err)
+				}
+				sched[at] = vp.params()
+			}
 
-	c := NewChain(testRate, from)
-	c.SetActive(true)
-	fadeOut := runSource(src, chunk, func(i int) {
-		if i == at {
-			c.SetParams(to)
-		}
-	}, c.Process)
+			c := New(vc.SampleRate)
+			c.SetActive(true)
+			got := make([]int16, 0, len(in))
+			for k := 0; k < vc.Chunks; k++ {
+				if p, ok := sched[k]; ok {
+					c.SetParams(p)
+				}
+				buf := stereo(in[k*vc.Chunk : (k+1)*vc.Chunk])
+				c.Process(buf)
+				for i := 0; i < len(buf); i += 4 {
+					l := int16(binary.LittleEndian.Uint16(buf[i:]))
+					r := int16(binary.LittleEndian.Uint16(buf[i+2:]))
+					if l != r {
+						t.Fatalf("chunk %d frame %d: L=%d R=%d", k, i/4, l, r)
+					}
+					got = append(got, l)
+				}
+			}
 
-	lo, hi := chunk*(at-1), chunk*(at+3)
-	rawStep, _ := worstStep(rawOut[lo:min(hi, len(rawOut))])
-	fadeStep, fadeAt := worstStep(fadeOut[lo:min(hi, len(fadeOut))])
-	peak := 0.0
-	for _, v := range fadeOut[lo:min(hi, len(fadeOut))] {
-		peak = math.Max(peak, math.Abs(v))
-	}
-	t.Logf("raw %.0f -> crossfaded %.0f at %d (%.1fx better, %.1f%% of peak %.0f)",
-		rawStep, fadeStep, fadeAt+lo, rawStep/fadeStep, fadeStep/peak*100, peak)
+			off, worst := 0, 0
+			for i := range want {
+				d := int(got[i]) - int(want[i])
+				if d != 0 {
+					off++
+				}
+				if d < 0 {
+					d = -d
+				}
+				if d > worst {
+					worst = d
+					if d > 1 {
+						t.Errorf("sample %d (chunk %d): got %d want %d",
+							i, i/vc.Chunk, got[i], want[i])
+					}
+				}
+			}
+			// One in a thousand is generous for last-bit rounding and far
+			// short of anything systematic.
+			if off > len(want)/1000 {
+				t.Errorf("%d of %d samples differ (worst %d LSB)", off, len(want), worst)
+			}
+			t.Logf("%d of %d samples differ by 1 LSB", off, len(want))
 
-	// Measured 8.7x at the time of writing. Four is a floor with room for
-	// arithmetic to move without the test becoming a tripwire.
-	if rawStep/fadeStep < 4 {
-		t.Errorf("crossfade only %.1fx better than a raw swap (%.0f vs %.0f)",
-			rawStep/fadeStep, fadeStep, rawStep)
-	}
-	// And in absolute terms it must be a small fraction of the signal.
-	if fadeStep > peak*0.15 {
-		t.Errorf("crossfaded step %.0f is %.0f%% of the %.0f peak — still audible",
-			fadeStep, fadeStep/peak*100, peak)
+			st := c.TakeStats()
+			if math.Abs(st.GuardReductionDb-vc.Stats.GuardReductionDb) > 1e-6 {
+				t.Errorf("guard reduction %.6f, want %.6f", st.GuardReductionDb, vc.Stats.GuardReductionDb)
+			}
+			if math.Abs(st.LimiterReductionDb-vc.Stats.LimiterReductionDb) > 1e-6 {
+				t.Errorf("limiter reduction %.6f, want %.6f", st.LimiterReductionDb, vc.Stats.LimiterReductionDb)
+			}
+			if st.Clipped != vc.Stats.Clipped || st.ClippedBypassed != vc.Stats.ClippedBypassed {
+				t.Errorf("clipped %d/%d bypassed, want %d/%d",
+					st.Clipped, st.ClippedBypassed, vc.Stats.Clipped, vc.Stats.ClippedBypassed)
+			}
+		})
 	}
 }
 
-// A linear fade holds the level for CORRELATED sources; equal-power would
-// bulge by up to 3dB in the middle. Measured in a settled window around the
-// transition against an equally long settled window before it — the FIRST
-// version of this test compared against the input amplitude and failed on the
-// filters' cold-start transient, which has nothing to do with the fade.
-func TestFadeDoesNotBulgeTheLevel(t *testing.T) {
-	const (
-		amp   = 8000.0
-		freq  = 1000.0
-		chunk = 512
-		at    = 20
-	)
-	src := sine(chunk*40, amp, freq)
-	// Audibly identical either side: only the release time moves, and the
-	// limiter is off. Any level change through the fade is the fade's own.
-	a := Params{Bands: flatBands(), LimiterReleaseMS: 150}
-	b := Params{Bands: flatBands(), LimiterReleaseMS: 151}
+func TestWidePeriodKeepsChainStateInNormalisedDomain(t *testing.T) {
+	reference, switched := New(48000), New(48000)
+	reference.SetActive(true)
+	switched.SetActive(true)
 
-	c := NewChain(testRate, a)
-	c.SetActive(true)
-	out := runSource(src, chunk, func(i int) {
-		if i == at {
-			c.SetParams(b)
+	for chunk := 0; chunk < 3; chunk++ {
+		mono := make([]int16, 512)
+		for i := range mono {
+			n := chunk*len(mono) + i
+			mono[i] = int16(12000 * math.Sin(2*math.Pi*80*float64(n)/48000))
 		}
-	}, c.Process)
+		want := stereo(mono)
+		reference.Process(want)
 
-	peakIn := func(lo, hi int) float64 {
-		p := 0.0
-		for _, v := range out[lo:min(hi, len(out))] {
-			p = math.Max(p, math.Abs(v))
+		if chunk == 1 {
+			const scale = 4.0
+			wide := make([]float64, len(mono)*2)
+			scales := make([]float64, len(mono))
+			for i, sample := range mono {
+				wide[i*2], wide[i*2+1] = float64(sample)*scale, float64(sample)*scale
+				scales[i] = scale
+			}
+			switched.ProcessFloat(wide, scales)
+			for i := range mono {
+				got := wide[i*2] / scale
+				expected := float64(int16(binary.LittleEndian.Uint16(want[i*4:])))
+				if math.Abs(got-expected) > 1 {
+					t.Fatalf("wide frame %d: normalised %.3f, want %.3f", i, got, expected)
+				}
+			}
+			continue
 		}
-		return p
-	}
-	before := peakIn(chunk*(at-4), chunk*at)
-	during := peakIn(chunk*at, chunk*at+c.fadeLen+chunk)
 
-	t.Logf("peak before %.1f, through the fade %.1f (%.2fx)", before, during, during/before)
-	if during > before*1.05 {
-		t.Errorf("level rose %.2fx through the fade — an equal-power crossfade "+
-			"does exactly this on correlated sources", during/before)
-	}
-}
-
-// A clone must carry filter STATE, not just configuration. A cold clone fades
-// in a startup transient, which is the artefact the crossfade exists to avoid,
-// so this asserts the mechanism rather than the outcome.
-func TestCloneCarriesFilterState(t *testing.T) {
-	p := Params{Bands: boostBands(6), LimiterEnabled: true,
-		LimiterThresholdDB: -3, LimiterReleaseMS: 120,
-		GuardEnabled: true, GuardDB: -30}
-	s := newStages(testRate, p)
-
-	// Warm it up.
-	buf := sine(4096, 12000, 60)
-	s.process(buf)
-
-	c := s.clone(p)
-	if c.eq.sections[0].z0 != s.eq.sections[0].z0 || c.eq.sections[0].z1 != s.eq.sections[0].z1 {
-		t.Error("EQ biquad state not carried into the clone")
-	}
-	if c.guard.bass.gainDB != s.guard.bass.gainDB {
-		t.Error("bass guard gain state not carried into the clone")
-	}
-	if c.lim.gainDB != s.lim.gainDB {
-		t.Error("limiter gain state not carried into the clone")
-	}
-	if len(c.lim.tail) != len(s.lim.tail) {
-		t.Fatalf("limiter tail length %d, want %d", len(c.lim.tail), len(s.lim.tail))
-	}
-	for i := range c.lim.tail {
-		if c.lim.tail[i] != s.lim.tail[i] {
-			t.Errorf("limiter tail differs at %d", i)
-			break
+		got := stereo(mono)
+		switched.Process(got)
+		if string(got) != string(want) {
+			t.Fatalf("ordinary chunk %d changed across wide-period transition", chunk)
 		}
 	}
-	// And it must be a COPY, not an alias — otherwise the two paths write
-	// each other's state and the crossfade blends a path with itself.
-	c.lim.tail[0] = 12345
-	if s.lim.tail[0] == 12345 {
-		t.Error("limiter tail is aliased between clone and original")
-	}
-	c.eq.sections[0].z0 = 999
-	if s.eq.sections[0].z0 == 999 {
-		t.Error("EQ sections are aliased between clone and original")
-	}
-	c.guard.bass.gainDB = -99
-	if s.guard.bass.gainDB == -99 {
-		t.Error("bass guard band state is aliased between clone and original")
-	}
 }
 
-// Dragging a slider produces a stream of changes. The current fade must run to
-// completion and the newest request applied after it — restarting on every
-// change means the fade never finishes, and snapping to each reintroduces the
-// step the fade exists to remove.
-func TestRapidChangesQueueTheLatest(t *testing.T) {
-	c := NewChain(testRate, Params{Bands: flatBands()})
-	c.SetActive(true)
-	c.SetParams(Params{Bands: boostBands(3)})
-	if !c.Fading() {
-		t.Fatal("first change did not start a fade")
-	}
-	// Three more while it runs; only the last should survive.
-	c.SetParams(Params{Bands: boostBands(4)})
-	c.SetParams(Params{Bands: boostBands(5)})
-	c.SetParams(Params{Bands: boostBands(6)})
-
-	// Drive past the end of the first fade plus the queued one.
-	for i := 0; i < 20; i++ {
-		buf := sine(512, 4000, 440)
-		c.Process(buf)
-	}
-	if c.Fading() {
-		t.Error("still fading after ample time — changes are restarting the fade")
-	}
-	if got := c.curP.Bands[0]; got != 6 {
-		t.Errorf("settled on %v dB, want 6 (the latest request)", got)
-	}
+// BenchmarkPeriod is one 2048-frame period through the whole chain, shaped
+// EQ plus speech boost, guard and limiter all on — the most work it can do.
+// A period is 42.7ms of audio; ns/op against that is the realtime share.
+func BenchmarkPeriod(b *testing.B) {
+	p := DefaultParams()
+	p.Bands = [NumBands]float64{6, 3, 0, -2, 0, 2, 4, 1}
+	p.Loudness = true
+	benchPeriod(b, p)
 }
 
-// A redundant push must cost a comparison, not a crossfade. The controller
-// re-sends the whole config on every change and on every reconnect.
-func TestIdenticalParamsDoNotFade(t *testing.T) {
-	p := Params{Bands: boostBands(3), LimiterEnabled: true,
-		LimiterThresholdDB: -1, LimiterReleaseMS: 150}
-	c := NewChain(testRate, p)
+// BenchmarkPeriodDefaults is the chain as the fleet runs it: flat EQ, guard
+// and limiter on — the common case, where the EQ costs nothing.
+func BenchmarkPeriodDefaults(b *testing.B) { benchPeriod(b, DefaultParams()) }
+
+func benchPeriod(b *testing.B, p Params) {
+	c := New(48000)
 	c.SetActive(true)
 	c.SetParams(p)
-	if c.Fading() {
-		t.Error("an identical parameter set started a fade")
+	mono := make([]int16, 2048)
+	for i := range mono {
+		mono[i] = int16(20000 * math.Sin(2*math.Pi*80*float64(i)/48000))
 	}
-	// A copy must also compare equal.
-	q := p
-	c.SetParams(q)
-	if c.Fading() {
-		t.Error("an equal-but-not-aliased parameter set started a fade")
+	src := stereo(mono)
+	buf := make([]byte, len(src))
+	b.SetBytes(int64(len(src)))
+	for i := 0; i < b.N; i++ {
+		copy(buf, src)
+		c.Process(buf)
 	}
 }
 
-// The chain must stay 1:1 in steady state and through a fade — the limiter's
-// latency is absorbed by its tail, and a fade must not change the framing.
-func TestChainIsSampleCountPreserving(t *testing.T) {
-	c := NewChain(testRate, Params{Bands: flatBands(), LimiterEnabled: true,
-		LimiterThresholdDB: -1, LimiterReleaseMS: 150})
+// ProcessWide at unity must give exactly what Process gives: it is the same
+// chain, fed floats instead of S16, and the stock-sound profile relies on it
+// matching the vectors.
+func TestProcessWideAtUnityMatchesProcess(t *testing.T) {
+	p := DefaultParams()
+	p.StockSound = true
+	a, b := New(48000), New(48000)
+	for _, c := range []*Chain{a, b} {
+		c.SetParams(p)
+		c.SetActive(true)
+	}
+	for period := 0; period < 6; period++ {
+		buf := make([]byte, 2048*4)
+		wide := make([]float64, 2048*2)
+		for i := 0; i < 2048; i++ {
+			v := int16(20000 * math.Sin(2*math.Pi*220*float64(period*2048+i)/48000))
+			buf[i*4], buf[i*4+1], buf[i*4+2], buf[i*4+3] = byte(uint16(v)), byte(uint16(v)>>8), byte(uint16(v)), byte(uint16(v)>>8)
+			wide[i*2], wide[i*2+1] = float64(v), float64(v)
+		}
+		out := make([]byte, len(buf))
+		a.Process(buf)
+		b.ProcessWide(wide, out)
+		if !bytes.Equal(buf, out) {
+			t.Fatalf("period %d: ProcessWide differs from Process", period)
+		}
+	}
+}
+
+// Over full scale goes in, at most full scale comes out: the profile's top
+// volume steps rely on the limiter, and the clip is the backstop.
+func TestProcessWideNeverExceedsFullScale(t *testing.T) {
+	p := DefaultParams()
+	p.StockSound = true
+	c := New(48000)
+	c.SetParams(p)
 	c.SetActive(true)
-	for i := 0; i < 10; i++ {
-		if i == 3 {
-			c.SetParams(Params{Bands: boostBands(6), LimiterEnabled: true,
-				LimiterThresholdDB: -6, LimiterReleaseMS: 150})
-		}
-		in := sine(2048, 8000, 440)
-		out := c.Process(in)
-		if len(out) != 2048 {
-			t.Fatalf("chunk %d: emitted %d samples for 2048 in (fading=%v)",
-				i, len(out), c.Fading())
-		}
+	wide := make([]float64, 2048*2)
+	for i := 0; i < 2048; i++ {
+		v := 4 * 32767 * math.Sin(2*math.Pi*1000*float64(i)/48000) // +12dB over
+		wide[i*2], wide[i*2+1] = v, v
 	}
-}
-
-// Params.Equal decides whether anything happens at all, so its failure mode is
-// silence: a field it forgets is a control that does nothing.
-func TestParamsEqualCoversEveryField(t *testing.T) {
-	base := Params{Bands: boostBands(2), Loudness: false,
-		LimiterEnabled: true, LimiterThresholdDB: -3, LimiterReleaseMS: 120,
-		GuardEnabled: true, GuardDB: -30}
-
-	for _, tc := range []struct {
-		name string
-		mut  func(p *Params)
-	}{
-		{"bands", func(p *Params) { p.Bands = boostBands(3) }},
-		{"loudness", func(p *Params) { p.Loudness = true }},
-		{"limiter enabled", func(p *Params) { p.LimiterEnabled = false }},
-		{"limiter threshold", func(p *Params) { p.LimiterThresholdDB = -6 }},
-		{"limiter release", func(p *Params) { p.LimiterReleaseMS = 200 }},
-		{"guard enabled", func(p *Params) { p.GuardEnabled = false }},
-		{"guard db", func(p *Params) { p.GuardDB = -20 }},
-	} {
-		q := base
-		tc.mut(&q)
-		if base.Equal(q) {
-			t.Errorf("Params.Equal ignores %s — changing it would do nothing", tc.name)
-		}
+	out := make([]byte, 2048*4)
+	for k := 0; k < 4; k++ {
+		c.ProcessWide(wide, out)
 	}
-	if !base.Equal(base) {
-		t.Error("Params.Equal says an identical copy differs")
-	}
-}
-
-// ── The jack bypass (#231) ───────────────────────────────────────────────────
-
-func jackParams() Params {
-	return Params{Bands: flatBands(), Loudness: false,
-		LimiterEnabled: true, LimiterThresholdDB: -1, LimiterReleaseMS: 150,
-		GuardEnabled: true, GuardDB: -30}
-}
-
-// The whole of the feature, in the four states it can be in. Table rather than
-// four functions because the point is the GRID: three of the four cells must
-// leave the guard exactly where the controller put it, and a change that
-// bypasses one cell too many is the harmful direction.
-func TestForJackBypassesTheGuardOnlyWhenAskedAndOnlyWithAPlugIn(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		bypass        bool
-		inserted      bool
-		wantGuardedOn bool
-	}{
-		{"default, nothing plugged in", false, false, true},
-		{"default, plug in", false, true, true},
-		{"bypass on, nothing plugged in", true, false, true},
-		{"bypass on, plug in", true, true, false},
-	} {
-		p := jackParams()
-		p.GuardBypassOnJack = tc.bypass
-		got := p.ForJack(tc.inserted)
-		if got.GuardEnabled != tc.wantGuardedOn {
-			t.Errorf("%s: GuardEnabled = %v, want %v",
-				tc.name, got.GuardEnabled, tc.wantGuardedOn)
+	for i := 0; i < 2048; i++ {
+		s := int16(uint16(out[i*4]) | uint16(out[i*4+1])<<8)
+		if s == math.MinInt16 {
+			t.Fatalf("frame %d hit the negative rail", i)
 		}
 	}
 }
 
-// The limiter is the only thing standing in front of the dashboard's +/-12dB
-// faders, and the issue's own measurements say it contributes nothing to the
-// complaint. Bypassing it along with the guard would be the change that ships
-// unshaped audio into somebody's amplifier.
-func TestForJackLeavesEverythingButTheGuardAlone(t *testing.T) {
-	p := jackParams()
-	p.Bands = boostBands(4)
-	p.Loudness = true
-	p.GuardBypassOnJack = true
-
-	got := p.ForJack(true)
-	want := p
-	want.GuardEnabled = false
-	want.GuardBypassOnJack = false
-	if !got.Equal(want) || got.GuardDB != want.GuardDB {
-		t.Errorf("ForJack changed more than the guard:\n got %+v\nwant %+v", got, want)
+// The stock-sound voicing was tuned with the guard on, so a stored
+// bassGuardEnabled=false must not turn it off there; the plain chain (the
+// jack, older controllers) still honours it.
+func TestStockSoundKeepsTheGuardOn(t *testing.T) {
+	c := New(48000)
+	p := DefaultParams()
+	p.GuardEnabled = false
+	c.apply(p)
+	if !c.guard.enabled {
+		t.Error("stock sound: guard turned off by config")
 	}
-	if !got.Loudness || !got.LimiterEnabled ||
-		got.LimiterThresholdDB != p.LimiterThresholdDB ||
-		got.LimiterReleaseMS != p.LimiterReleaseMS {
-		t.Errorf("ForJack disturbed loudness or the limiter: %+v", got)
-	}
-	if got.GuardDB != p.GuardDB {
-		t.Error("ForJack changed GuardDB, so restoring the guard would restore it wrong")
+	p.StockSound = false
+	c.apply(p)
+	if c.guard.enabled {
+		t.Error("plain chain: guard should follow config")
 	}
 }
 
-// ForJack clears the policy field, so everything a Chain is ever handed is
-// already resolved. Without that, Equal — which deliberately ignores the field
-// — would be comparing a resolved set against an unresolved one and calling
-// two different chains identical.
-func TestForJackReturnsAResolvedSetWithNoPolicyLeftInIt(t *testing.T) {
-	for _, inserted := range []bool{false, true} {
-		p := jackParams()
-		p.GuardBypassOnJack = true
-		if got := p.ForJack(inserted); got.GuardBypassOnJack {
-			t.Errorf("inserted=%v: ForJack left the policy field set", inserted)
+// A voicing's volume EQ follows SetVolume from the next period, and leaves
+// a voicing without one untouched.
+func TestVolumeEQFollowsSetVolume(t *testing.T) {
+	v := *board.BiscuitVoicing()
+	v.ByVolume = []board.VolumeEQ{{Hz: 1000, Q: 1, Gains: []board.VolumeGain{{Percent: 50, Db: 10}, {Percent: 90, Db: 0}}}}
+	level := func(vc *board.Voicing, lv int) float64 {
+		c := NewFor(48000, DefaultGuardBand, vc)
+		c.SetActive(true)
+		c.SetVolume(lv)
+		p := DefaultParams()
+		p.GuardEnabled, p.LimiterEnabled = false, false
+		c.SetParams(p)
+		const n = 48000
+		buf := make([]byte, n*4)
+		for i := 0; i < n; i++ {
+			s := int16(300 * math.Sin(2*math.Pi*1000*float64(i)/48000))
+			binary.LittleEndian.PutUint16(buf[i*4:], uint16(s))
+			binary.LittleEndian.PutUint16(buf[i*4+2:], uint16(s))
 		}
+		c.Process(buf)
+		var sum float64
+		for i := n / 2; i < n; i++ {
+			x := float64(int16(binary.LittleEndian.Uint16(buf[i*4:])))
+			sum += x * x
+		}
+		return 10 * math.Log10(sum/float64(n/2))
 	}
-}
-
-// Idempotence is what makes it safe to call on every push AND every jack
-// transition, which is exactly how the speaker uses it.
-func TestForJackIsIdempotent(t *testing.T) {
-	p := jackParams()
-	p.GuardBypassOnJack = true
-	once := p.ForJack(true)
-	twice := once.ForJack(true)
-	if !once.Equal(twice) {
-		t.Errorf("resolving twice differs:\n once %+v\ntwice %+v", once, twice)
+	low, high := level(&v, 57), level(&v, 127) // 45%, 100%
+	if d := low - high; math.Abs(d-10) > 0.5 {
+		t.Errorf("1kHz at 45%% vs 100%%: %+.2fdB, want +10", d)
 	}
-}
-
-// The counterpart to TestParamsEqualCoversEveryField, and the one exception to
-// it: GuardBypassOnJack is policy rather than audio. Pinned in its own test so
-// that adding it to Equal fails HERE, with the reason, rather than being read
-// as an oversight in the other one.
-func TestParamsEqualIgnoresThePolicyField(t *testing.T) {
-	a := jackParams()
-	b := jackParams()
-	b.GuardBypassOnJack = true
-	if !a.Equal(b) {
-		t.Error("Params.Equal compares GuardBypassOnJack — it is resolved by " +
-			"ForJack before the chain sees it, so comparing it buys a " +
-			"crossfade for a difference nobody can hear")
+	b := board.BiscuitVoicing()
+	if d := level(b, 57) - level(b, 127); math.Abs(d) > 1e-9 {
+		t.Errorf("biscuit moved %+.3gdB with volume through its chain", d)
 	}
 }

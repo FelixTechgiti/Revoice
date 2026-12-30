@@ -6,12 +6,14 @@ import (
 
 	internalLed "github.com/wilbowes/EchoMuse/internal/bindings/led"
 	"github.com/wilbowes/EchoMuse/internal/bindings/mixer"
+	"github.com/wilbowes/EchoMuse/pkg/board"
 	"github.com/wilbowes/EchoMuse/pkg/led"
 )
 
 type muteController struct {
 	mu      sync.Mutex
 	muted   bool
+	latch   latchSync // gpio-privacy boards only (privacy_latch.go)
 	ledCtrl func() led.Controller
 	// dotMuted is set externally to block dot button events while muted
 	onMuteChange func(muted bool)
@@ -78,7 +80,13 @@ func (m *muteController) Toggle() {
 // This is the entry point for a mute arriving over the network (Home
 // Assistant). Toggle() stays the button's, and remains the ONLY way back to
 // a live microphone. See the mute_set case in internal/client/control.go for
-// why unmuting is a physical act.
+// why unmuting is a physical act: somebody muted this device by pressing the
+// button on it, and the red LED under that button is a promise.
+//
+// Kept through the 2026-12-29 upstream sync, which has no equivalent. The
+// wire message carries no boolean either, so there is nothing on the link
+// that could ask for an unmute — that is the outermost of the three
+// enforcements and the one a later refactor cannot drop by accident.
 func (m *muteController) MuteOnly() {
 	m.mu.Lock()
 	if m.muted {
@@ -99,29 +107,22 @@ func (m *muteController) MuteOnly() {
 	}
 }
 
-// adcMuteCtls are the per-chip ADC mute controls, all four codecs
-// (A: ch0/ch1 … D: ch6 + unused). C5 hardware fix (2026-07-07): only chip
-// A was muted before, leaving chips B–D — including ch6, the mic wake word
-// and STT actually use — physically hot; the mic stream-stop was what made
-// mute effective. By name since 2026-09-17 (#546).
-var adcMuteCtls = []string{
-	"ADC_A Left Mute", "ADC_A Right Mute",
-	"ADC_B Left Mute", "ADC_B Right Mute",
-	"ADC_C Left Mute", "ADC_C Right Mute",
-	"ADC_D Left Mute", "ADC_D Right Mute",
-}
-
-// setAdcMute reports every failure, not just the first per control: this is
-// the hardware half of the mute, and a silent miss here is a hot microphone.
+// setAdcMute writes the board's microphone mutes (pkg/board MicMutes), every
+// one of them: only chip A was muted before 2026-07-07, which left the wake
+// word's ch6 physically hot, and the mic stream-stop was what made mute
+// effective. By name since 2026-09-17 (#546). It reports every failure, not
+// just the first per control: this is the hardware half of the mute, and a
+// silent miss here is a hot microphone.
 func setAdcMute(val string) {
+	ctls := board.CurrentLayout().MicMutes
 	failed := 0
-	for _, ctl := range adcMuteCtls {
+	for _, ctl := range ctls {
 		if mixer.Set(ctl, val) != nil {
 			failed++
 		}
 	}
 	if failed > 0 {
-		log.Printf("Mute: %d of %d ADC mute controls failed to set %s", failed, len(adcMuteCtls), val)
+		log.Printf("Mute: %d of %d ADC mute controls failed to set %s", failed, len(ctls), val)
 	}
 }
 
@@ -137,29 +138,17 @@ func (m *muteController) RestoreMuted() {
 	setAdcMute("1")
 }
 
-// applyMute / applyUnmute deliberately do NOT touch the ring.
-//
-// Mute used to paint all twelve LEDs red and suppress every other paint,
-// which made the ring the mute indicator and left it unavailable for
-// anything else. The button's own LED has reported mute since v2.9.5 —
-// stock parity, and the comment on setMuteButtonLED already said "the
-// button itself shows muted, NOT JUST THE RING" — so the ring was the
-// second copy of a signal that has dedicated hardware.
-//
-// Giving it up buys a ring that Home Assistant can own completely. What it
-// costs is that a glance at the ring no longer tells you the mic is off;
-// the red button LED does, and it is the one indicator that cannot be
-// overpainted, because it is a GPIO rather than part of the ring driver.
-// That is a deliberate trade, asked for and made with the cost stated.
 func (m *muteController) applyMute() {
 	log.Println("Mute: mic muted")
 	setAdcMute("1")
+	m.showMuteLEDs()
 	setMuteButtonLED(true)
 }
 
 func (m *muteController) applyUnmute() {
 	log.Println("Mute: mic unmuted")
 	setAdcMute("0")
+	m.clearLEDs()
 	setMuteButtonLED(false)
 }
 
@@ -173,4 +162,26 @@ func setMuteButtonLED(on bool) {
 	if err := internalLed.SetMuteButtonLED(on); err != nil {
 		log.Printf("Mute button LED: %v", err)
 	}
+}
+
+func (m *muteController) showMuteLEDs() {
+	lc := m.ledCtrl()
+	if lc == nil {
+		return
+	}
+	leds := make([]led.Led, numLEDs)
+	for i := 0; i < numLEDs; i++ {
+		leds[i] = led.Led{ID: i, R: 180, G: 0, B: 0} // red ring
+	}
+	if err := lc.SetLEDs(leds...); err != nil {
+		log.Printf("Mute LED set failed: %v", err)
+	}
+}
+
+func (m *muteController) clearLEDs() {
+	lc := m.ledCtrl()
+	if lc == nil {
+		return
+	}
+	clearLeds(lc)
 }

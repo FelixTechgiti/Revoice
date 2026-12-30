@@ -25,6 +25,15 @@ ENV PATH=/root/.cargo/bin:$PATH
 # line. Found by reading librespot's own Cargo.toml rather than by running
 # this, which has still never happened.
 ARG RUST_VERSION=1.90.0
+# `curl -sSf` writes nothing and exits non-zero on an HTTP error, so the piped
+# shell reads an empty script — and `rustup target add` on the next line of the
+# same RUN then fails on a command that is not there. The build stops either
+# way, one step later, which is the same argument the other DL4006 exceptions
+# in this tree make (hadolint DL4006; see ../compiler/Dockerfile).
+#
+# This file is the fork's and upstream has never linted it; its hadolint step
+# arrived with the 2026-12-29 sync.
+# hadolint ignore=DL4006
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y \
         --default-toolchain ${RUST_VERSION} --profile minimal && \
     rustup target add armv7-linux-androideabi

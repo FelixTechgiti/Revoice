@@ -6,6 +6,9 @@ separate push sites, and a fifth added without it hands that device its serial
 back with nothing failing.
 """
 import re
+
+import _sources
+import apisrc
 from pathlib import Path
 
 import em_endpoint_names as names
@@ -77,8 +80,9 @@ def test_every_full_config_push_resolves_the_names():
     """
     pat = re.compile(r'\{"type": "config", \*\*(?P<var>[A-Za-z_]+)\}')
     offenders = []
-    for fname in ("em_api.py", "em_controller.py"):
-        lines = (CONTROLLER / fname).read_text().splitlines()
+    for path in _sources.MODULES:
+        fname = path.name
+        lines = path.read_text().splitlines()
         for i, line in enumerate(lines):
             m = pat.search(line)
             if not m:
@@ -87,7 +91,7 @@ def test_every_full_config_push_resolves_the_names():
             if var == "kwargs":
                 continue  # send_config(**kwargs) — a partial, by construction
             before = "\n".join(lines[max(0, i - 10):i])
-            if re.search(rf"{var} = .*(_with_endpoint_names|em_endpoint_names\.resolve)",
+            if re.search(rf"{var} = .*(with_label|em_endpoint_names\.resolve)",
                          before):
                 continue
             offenders.append(f"{fname}:{i + 1}  {line.strip()}")
@@ -101,19 +105,19 @@ def test_the_guard_finds_the_pushes_it_is_guarding():
     """A net that catches nothing looks identical to a net over nothing."""
     pat = re.compile(r'\{"type": "config", \*\*(?P<var>[A-Za-z_]+)\}')
     found = 0
-    for fname in ("em_api.py", "em_controller.py"):
-        for line in (CONTROLLER / fname).read_text().splitlines():
+    for path in _sources.MODULES:
+        for line in path.read_text().splitlines():
             m = pat.search(line)
             if m and m.group("var") != "kwargs":
                 found += 1
-    assert found == 4, (
-        f"expected the four full config pushes, found {found} — if a push was "
+    assert found == 5, (
+        f"expected the five full config pushes, found {found} — if a push was "
         "added or removed, check it against the guard above before changing "
         "this number")
 
 
 def test_the_module_is_imported_where_it_is_used():
-    api = (CONTROLLER / "em_api.py").read_text()
+    api = apisrc.source()
     ctl = (CONTROLLER / "em_controller.py").read_text()
     assert "import em_endpoint_names" in api
     assert "import em_endpoint_names" in ctl

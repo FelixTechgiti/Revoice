@@ -89,7 +89,7 @@ Zertifizierungsstelle und weigern sich, einer neuen zu vertrauen. Kopiere das
 alte Verzeichnis `data/tls/` (alle vier Dateien) in das Datenverzeichnis des
 Add-ons, bevor du sie verbindest — sonst kommen sie überhaupt nicht durch.
 
-</details>
+6. Open the **Log** tab.
 
 <details>
 <summary><b>Mit Docker, auf einem beliebigen durchlaufenden Rechner</b></summary>
@@ -123,9 +123,12 @@ onnxruntime-gpu). Auf einem Rechner ohne GPU entferne den `deploy:`-Block und
 das Build-Argument `GPU: "1"` — oder nimm einfach das fertige Image oben, das
 reine CPU-Version ist.
 
-</details>
+   ![The empty EchoMuse dashboard, with the Settings gear and the Provision Device tile](images/quickstart/dashboard-empty.png)
 
-</details>
+The first person to open the dashboard becomes its **admin**. Anyone else in
+your household who opens it later can look but not change anything until
+you promote them under **Settings → Users**. Being an admin in Home
+Assistant doesn't make someone an admin here.
 
 Das war's. Der Controller betreibt jetzt zwei Dinge:
 

@@ -26,9 +26,7 @@ func (s *Server) flashActive() bool {
 // It acknowledges a gesture that otherwise shows nothing, such as a pairing
 // hold on a connected device.
 func (s *Server) Flash(r, g, b uint8, d time.Duration) {
-	s.ledMu.Lock()
-	lc := s.ledController
-	s.ledMu.Unlock()
+	lc := s.gatedLED()
 	if lc == nil {
 		return
 	}
@@ -64,8 +62,9 @@ func (s *Server) restoreRing() {
 	if s.volume.DisplayActive() {
 		return // the arc repaints the base itself when it expires
 	}
-	// No mute branch, deliberately: on this fork the ring is not the mute
-	// indicator — the action button's own GPIO LED is, and always was, in
-	// parallel. See suppressPaint in server.go.
+	if s.mute.IsMuted() && !s.LinkDown() {
+		s.mute.showMuteLEDs()
+		return
+	}
 	s.paintBaseLEDs()
 }

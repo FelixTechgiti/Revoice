@@ -41,7 +41,9 @@ STATE = Path(os.environ.get("UAT_STATE", Path.home() / ".echomuse-uat"))
 CONTAINER = "em-uat"
 BROWSER = "em-uat-browser"
 PLAYWRIGHT_IMAGE = "mcr.microsoft.com/playwright/python:v1.49.1-noble"
-HOST_IP = os.environ.get("UAT_HOST_IP", "10.10.1.236")
+# The site's custom wake models (*.onnx), installed by `up`. Never in the repo.
+MODELS = Path(os.environ.get("UAT_WAKE_MODELS", STATE / "models"))
+HOST_IP = os.environ.get("UAT_HOST_IP", "")  # the rig host's LAN address; required
 PORT, TLS_PORT, API_PORT = 8767, 8770, 8778
 API = f"http://127.0.0.1:{API_PORT}"
 DEVICE_ETC = "/data/local/etc/echomuse"
@@ -192,6 +194,30 @@ def _hex(text: str) -> str:
 
 # ─── Commands ────────────────────────────────────────────────────────────────
 
+def upload_models() -> list[str]:
+    """Install every .onnx in UAT_WAKE_MODELS on the controller just started,
+    which has an empty model folder; the baseline's wake word is one of them."""
+    done = []
+    for f in sorted(MODELS.glob("*.onnx")):
+        edge = os.urandom(12).hex()
+        body = (f'--{edge}\r\nContent-Disposition: form-data; name="model"; '
+                f'filename="{f.name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+                ).encode() + f.read_bytes() + f"\r\n--{edge}--\r\n".encode()
+        req = urllib.request.Request(
+            API + "/api/oww_models/upload", method="POST", data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={edge}",
+                     "Authorization": f"Bearer {_state()['token']}"})
+        urllib.request.urlopen(req, timeout=60).read()
+        done.append(f.name)
+    return done
+
+
+def _host_ip() -> str:
+    if not HOST_IP:
+        sys.exit("rig: set UAT_HOST_IP to this host's LAN address")
+    return HOST_IP
+
+
 def up(image: str) -> None:
     subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
     data = STATE / "controller-data"
@@ -200,7 +226,7 @@ def up(image: str) -> None:
     subprocess.run([
         "docker", "run", "-d", "--name", CONTAINER,
         "-p", f"{PORT}:{PORT}", "-p", f"{TLS_PORT}:{TLS_PORT}", "-p", f"{API_PORT}:8768",
-        "-e", f"SERVER_IP={HOST_IP}", "-e", f"SERVER_PORT={PORT}", "-e", "API_PORT=8768",
+        "-e", f"SERVER_IP={_host_ip()}", "-e", f"SERVER_PORT={PORT}", "-e", "API_PORT=8768",
         "-e", "DB_PATH=/app/data/echomuse.db", "-e", "DEVICE_APPROVAL=strict",
         "-e", "VOICE_MODE=esphome", "-e", "MDNS_NAME=em-uat", "-e", "LOG_LEVEL=DEBUG",
         "-v", f"{data}:/app/data", image], check=True, capture_output=True)
@@ -215,7 +241,11 @@ def up(image: str) -> None:
     res = api("POST", "/api/setup",
               {"token": one_time, "username": "uat", "password": password}, token="")
     _save_state(image=image, username="uat", password=password, token=res["token"])
-    print(f"controller up: {image}, dashboard {API}, admin 'uat' (password in {STATE})")
+    print(f"wake models: {', '.join(upload_models()) or 'none in ' + str(MODELS)}")
+    import baseline
+    baseline.apply(api)
+    print(f"controller up: {image}, dashboard {API}, admin 'uat' (password in {STATE}), "
+          f"config baseline {baseline.check(api)[0]}")
 
 
 def attach(serial: str) -> None:
@@ -233,7 +263,7 @@ def attach(serial: str) -> None:
         # Joins as a fresh device: its credentials belong to another
         # controller (they are in the backup, and detach restores them).
         echo.run(f"rm -f {DEVICE_ETC}/ca.pem {DEVICE_ETC}/token")
-        endpoint = json.dumps({"endpoints": [{"host": HOST_IP, "port": PORT,
+        endpoint = json.dumps({"endpoints": [{"host": _host_ip(), "port": PORT,
                                               "tls_port": TLS_PORT}], "mdns": False})
         echo.run(f"printf '{_hex(endpoint)}' > {DEVICE_ETC}/controller.json")
         echo.restart_firmware()

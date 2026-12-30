@@ -211,10 +211,10 @@ def test_device_defaults_match_the_controllers():
     d = em_db.DEFAULT_DEVICE_CONFIG
 
     assert go["GuardEnabled"] == str(d["bassGuardEnabled"]).lower()
-    assert float(go["GuardDB"]) == d["bassGuardDb"]
+    assert float(go["GuardDb"]) == d["bassGuardDb"]
     assert go["LimiterEnabled"] == str(d["limiterEnabled"]).lower()
-    assert float(go["LimiterThresholdDB"]) == d["limiterThreshold"]
-    assert float(go["LimiterReleaseMS"]) == d["limiterRelease"]
+    assert float(go["LimiterThresholdDb"]) == d["limiterThreshold"]
+    assert float(go["LimiterReleaseMs"]) == d["limiterRelease"]
     # Bands, Loudness and GuardBypassOnJack take Go's zero values: flat, off
     # and off. Asserting their ABSENCE rather than listing them is deliberate —
     # a field that appears here later is one somebody gave a non-zero default.

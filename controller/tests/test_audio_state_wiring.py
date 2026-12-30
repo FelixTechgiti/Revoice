@@ -34,28 +34,34 @@ def test_both_entities_are_gated_on_the_capability():
     whole album, which is worse than no sensor: the automation built on it
     switches the amplifier AWAY from the music.
     """
+    # The audio-state pair by NAME, not "the first binary sensor": upstream
+    # added mic_muted ahead of them, so position stopped identifying them and
+    # the guard started reporting the mute sensor's own correct gate.
+    block = re.search(r"if self\._audio_state_capable:(.*?)\n            (?:if |yield api_pb2\.ListEntitiesDone)",
+                      ESPHOME, re.S)
+    assert block, "the audio-state entities are no longer gated on the capability"
     for entity in ("ListEntitiesBinarySensorResponse",
                    "ListEntitiesTextSensorResponse"):
-        m = re.search(r"\n( *)yield api_pb2\." + entity, ESPHOME)
-        assert m, f"{entity} is no longer advertised"
-        before = ESPHOME[:m.start()]
-        guard = before.rsplit("if self.", 1)[-1].split(":")[0]
-        assert guard == "_audio_state_capable", (
-            f"{entity} is advertised under `if self.{guard}` rather than the "
-            f"audio_state capability"
+        assert entity in block.group(1), (
+            f"{entity} is not advertised under the audio_state capability — "
+            f"firmware that runs Sendspin, Spotify and AirPlay without being "
+            f"able to report them would get a sensor reading 'off' through a "
+            f"whole album"
         )
 
 
 def test_the_refresh_rides_the_state_push_that_already_exists():
     """
     speaking and thinking are the two controller-side halves of the answer,
-    and they already have exactly one funnel: _push_device_state, which
+    and they already have exactly one funnel: em_device.push_device_state,
+    which
     Device._set_speaking is pinned to call. Hanging the refresh off it is what
     means a new path that changes those flags cannot forget this one.
     """
-    body = CONTROLLER.split("async def _push_device_state")[1].split("\nasync def ")[0]
+    device_mod = (ROOT / "controller" / "em_device.py").read_text()
+    body = device_mod.split("async def push_device_state")[1].split("\nasync def ")[0]
     assert "refresh_audio_state(device)" in body, (
-        "_push_device_state no longer refreshes the audio state — every "
+        "push_device_state no longer refreshes the audio state — every "
         "speaking/thinking transition is now invisible to Home Assistant"
     )
 

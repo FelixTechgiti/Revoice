@@ -54,7 +54,7 @@ hör die Antwort aus dem Dot. Gebrauchte Geräte kosten um die 10 €.
 
 ### 🎙️ Sprache
 
-| | |
+| Kann | Heißt |
 |---|---|
 | **Komplett lokal** | Wakeword, Spracherkennung, Antwort — alles läuft bei dir. Nichts geht nach draußen. |
 | **Eigene Wakewords** | „Hey Biscuit", der Name deiner Katze, was du willst. Der mitgelieferte [Trainer](oww_forge/README.md) baut das Modell aus synthetischer Sprache — du musst nichts einsprechen. Fertiges Modell im Dashboard hochladen, fertig. |
@@ -65,7 +65,7 @@ hör die Antwort aus dem Dot. Gebrauchte Geräte kosten um die 10 €.
 
 ### 🎵 Musik und Audio
 
-| | |
+| Kann | Heißt |
 |---|---|
 | **Vollwertiger Media Player** | Jeder Dot ist in Home Assistant ein `media_player` — Medienbrowser, Music Assistant, Radiostreams, Multiroom-Gruppen. |
 | **Ducking statt Pause** | Sprichst du in laufende Musik hinein, wird sie leiser statt angehalten. Die Antwort kommt darüber, danach kommt die Musik zurück — ein Livestream verpasst nichts. |
@@ -76,7 +76,7 @@ hör die Antwort aus dem Dot. Gebrauchte Geräte kosten um die 10 €.
 
 ### 🏠 Home Assistant
 
-| | |
+| Kann | Heißt |
 |---|---|
 | **Wird einfach gefunden** | Über die eingebaute ESPHome-Integration. Nichts über HACS zu installieren. |
 | **Der LED-Ring als Lampe** | Erscheint als `light` und lässt sich in Automationen wie jede andere Lampe schalten und färben. |
@@ -87,7 +87,7 @@ hör die Antwort aus dem Dot. Gebrauchte Geräte kosten um die 10 €.
 
 ### 🔒 Privatsphäre
 
-| | |
+| Kann | Heißt |
 |---|---|
 | **Kein Phone-Home** | Keine Telemetrie, keine Analytics, kein Installationszähler. Niemand — wir eingeschlossen — kann sehen, wer Revoice benutzt. |
 | **Stummschaltung im Audiochip** | Die Mute-Taste schaltet die Mikrofon-Wandler ab, nicht bloß eine Softwarevariable: Stummgeschaltet liest jeder der neun Aufnahmekanäle exakt null. Roter Ring, und es kommt nichts mehr durch. Ein physischer Trennschalter ist es aber nicht — den hat der Dot 2 nicht, und ein Root-Prozess auf dem Gerät kann den Mute wieder aufheben. |
@@ -96,7 +96,7 @@ hör die Antwort aus dem Dot. Gebrauchte Geräte kosten um die 10 €.
 
 ### 🛠️ Verwaltung
 
-| | |
+| Kann | Heißt |
 |---|---|
 | **Einrichtungsassistent** | Steckt den Dot per USB an: rooten, entrümpeln, WLAN, Firmware, Zertifikate — Schritt für Schritt im Browser. Danach findet das Gerät den Controller von allein. |
 | **Ein Dashboard für alle Geräte** | Einstellungen global oder pro Gerät, sofort wirksam, ohne Neustart. |
@@ -184,7 +184,7 @@ Schalter, der stillschweigend nichts tut.
 
 ## Dokumentation
 
-| | |
+| Seite | Worum es geht |
 |---|---|
 | [Schnellstart](docs/quickstart.md) | Von null zum ersten Gespräch |
 | [Rooting](docs/rooting.md) | Den Dot einmalig entsperren |

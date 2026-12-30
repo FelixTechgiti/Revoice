@@ -1,6 +1,12 @@
 """
-Extracting one function's source out of em_api.py, for tests that cannot
+Extracting one function's source out of the controller, for tests that cannot
 import it.
+
+Seit dem Upstream-Sync vom 2026-12-29 ist das nicht mehr eine Datei: upstream
+hat em_api.py von 9250 auf 300 Zeilen in 58 Module zerlegt. Die Helfer hier
+suchen deshalb ueber alle `em_*.py`, statt einen Dateinamen festzuschreiben —
+ein Waechter, der nach einem Umzug die falsche Datei liest, findet nichts und
+meldet das als bestanden, was schlimmer ist als ein roter Test.
 
 em_api pulls in aiohttp and the whole controller stack, so a test that wants
 to exercise one function executes its SOURCE in a stub namespace instead —
@@ -12,6 +18,7 @@ extractor is the same drift the extractor itself was fixed for.
 """
 
 from pathlib import Path
+from pathlib import Path as pathlib_Path
 
 CONTROLLER = Path(__file__).resolve().parents[1]
 
@@ -29,7 +36,7 @@ def extract(name: str) -> str:
     `NameError: Optional`, naming neither the line nor the file that caused
     it.
     """
-    src = (CONTROLLER / "em_api.py").read_text()
+    src = _module_holding(f"def {name}")
     start = src.index(f"def {name}")
     if src[max(0, start - 6):start] == "async ":
         start -= 6                       # keep the async keyword
@@ -42,3 +49,35 @@ def extract(name: str) -> str:
             break
         out.append(line)
     return "".join(out)
+
+
+def _modules() -> list[pathlib_Path]:
+    """Every controller module, em_api first so a name it still owns wins."""
+    api = CONTROLLER / "em_api.py"
+    rest = sorted(q for q in CONTROLLER.glob("em_*.py") if q != api)
+    return ([api] if api.exists() else []) + rest
+
+
+def _module_holding(needle: str) -> str:
+    for q in _modules():
+        text = q.read_text()
+        if needle in text:
+            return text
+    raise AssertionError(
+        f"{needle!r} is in no controller module — it was renamed or removed, "
+        f"and a guard looking for it would otherwise pass by finding nothing"
+    )
+
+
+def source() -> str:
+    """Every controller module's source, concatenated.
+
+    For guards that ask "does the controller do X anywhere", which used to
+    mean "does em_api.py do X".
+    """
+    return "\n".join(q.read_text() for q in _modules())
+
+
+def holding(needle: str) -> str:
+    """The source of the module that contains `needle`."""
+    return _module_holding(needle)

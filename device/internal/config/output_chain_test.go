@@ -25,8 +25,10 @@ func TestOutputChainKeysApplyIncludingZero(t *testing.T) {
 		"limiterEnabled":false,"limiterThreshold":-3,"limiterRelease":80}`)
 	want := outchain.Params{
 		Bands: [8]float64{1, 2, 3, 4, 5, 6, 7, 8}, Loudness: true,
-		GuardEnabled: false, GuardDB: -12,
-		LimiterEnabled: false, LimiterThresholdDB: -3, LimiterReleaseMS: 80,
+		GuardEnabled: false, GuardDb: -12,
+		LimiterEnabled: false, LimiterThresholdDb: -3, LimiterReleaseMs: 80,
+		// No config key yet: the profile keeps its default (#229).
+		StockSound: true,
 	}
 	if got := d.OutputChain(); got != want {
 		t.Fatalf("got %+v\nwant %+v", got, want)
@@ -37,26 +39,11 @@ func TestOutputChainKeysApplyIncludingZero(t *testing.T) {
 		"limiterEnabled":true,"limiterThreshold":0}`)
 	got := d.OutputChain()
 	if got.Bands != [8]float64{} || got.Loudness || !got.GuardEnabled ||
-		got.GuardDB != 0 || !got.LimiterEnabled || got.LimiterThresholdDB != 0 {
+		got.GuardDb != 0 || !got.LimiterEnabled || got.LimiterThresholdDb != 0 {
 		t.Fatalf("zeros were not applied: %+v", got)
 	}
-	if got.LimiterReleaseMS != 80 {
-		t.Fatalf("an absent key changed: release %v", got.LimiterReleaseMS)
-	}
-}
-
-// The eighth key, which only this fork has: policy, resolved by the speaker
-// against the plug position rather than here (outchain.Params.ForJack). It
-// still has to survive the push, and false still has to be sendable.
-func TestJackBypassApplies(t *testing.T) {
-	d := &Device{}
-	push(t, d, `{"bassGuardJackBypass":true}`)
-	if !d.OutputChain().GuardBypassOnJack {
-		t.Fatal("the jack bypass did not apply")
-	}
-	push(t, d, `{"bassGuardJackBypass":false}`)
-	if d.OutputChain().GuardBypassOnJack {
-		t.Fatal("turning the jack bypass off did nothing")
+	if got.LimiterReleaseMs != 80 {
+		t.Fatalf("an absent key changed: release %v", got.LimiterReleaseMs)
 	}
 }
 

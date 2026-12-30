@@ -207,9 +207,17 @@ function spreadsOutOfScope(src) {
   return bad;
 }
 
-const MODULE_CONSTS = new Set(
-  [...code.matchAll(/^const\s+([A-Za-z_$][\w$]*)\s*=/gm)].map((m) => m[1]),
-);
+// Module-level names that are in scope everywhere in the file: top-level
+// `const`, and top-level `function` declarations — which HOIST, so a helper
+// defined at the bottom is in scope at the top. Leaving the functions out
+// reported every use of `asButton` above its own definition as a
+// ReferenceError waiting to happen, which is a false alarm whose obvious
+// remedy is to shuffle working code around.
+const MODULE_CONSTS = new Set([
+  ...[...code.matchAll(/^const\s+([A-Za-z_$][\w$]*)\s*=/gm)].map((m) => m[1]),
+  ...[...code.matchAll(/^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gm)]
+    .map((m) => m[1]),
+]);
 
 const outOfScope = spreadsOutOfScope(code);
 

@@ -119,9 +119,9 @@ docker run --rm -v "$OUT:/out" -v "$COMPAT:/compat:ro" -v "$HERE:/alias:ro" \
     # something already unresolved needs it — which depends on where the
     # linker sees it relative to the rlib that wants the symbol, and that
     # ordering is not ours to control from RUSTFLAGS.
-    "\$NDK/bin/armv7a-linux-androideabi22-clang" -O2 -c \
+    \"\$NDK/bin/armv7a-linux-androideabi22-clang\" -O2 -c \
         /compat/android_ifaddrs.c -o /build/android_ifaddrs.o
-    "\$NDK/bin/armv7a-linux-androideabi22-clang" -O2 -c \
+    \"\$NDK/bin/armv7a-linux-androideabi22-clang\" -O2 -c \
         /alias/ifaddrs_alias.c -o /build/ifaddrs_alias.o
 
     RUSTFLAGS='-Clink-arg=/build/android_ifaddrs.o -Clink-arg=/build/ifaddrs_alias.o' \

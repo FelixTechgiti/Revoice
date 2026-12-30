@@ -169,11 +169,16 @@ def test_the_device_is_the_authority_on_mute_state():
     mirrors the device's own reports rather than what HA last asked for. A
     push driven by the command would leave the entity wrong after every
     button press.
+
+    The handler moved out of em_controller into em_control_handlers in the
+    2026-12-29 upstream sync, and the call it has to make was renamed
+    update_device_mute -> update_mic_muted. The property is unchanged.
     """
-    ctrl = _strip_py_comments((CONTROLLER / "em_controller.py").read_text())
-    handler = ctrl[ctrl.index('elif msg_type == "mute_state":'):]
-    handler = handler[:handler.index("elif msg_type ==", 10)]
-    assert "esphome.update_device_mute(device_id, device.muted)" in handler, (
+    src = _strip_py_comments(
+        (CONTROLLER / "em_control_handlers.py").read_text())
+    handler = src[src.index("async def on_mute_state("):]
+    handler = handler[:handler.index("\nasync def ", 10)]
+    assert "esphome.update_mic_muted(device_id, device.muted)" in handler, (
         "every mute_state report must reach the entity, including the ones "
         "a button press produced"
     )

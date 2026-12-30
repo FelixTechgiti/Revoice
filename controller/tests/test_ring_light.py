@@ -181,7 +181,8 @@ def test_every_return_to_rest_goes_through_leds_idle():
 
     leds_idle's own fallback to leds_off is the one legitimate caller.
     """
-    src  = _strip_py_comments((CONTROLLER / "em_controller.py").read_text())
+    # leds_idle moved to em_leds with the 2026-12-29 split; the rule did not.
+    src  = _strip_py_comments((CONTROLLER / "em_leds.py").read_text())
     body = src[src.index("async def leds_idle"):]
     body = body[:body.index("\n\n\nasync def") if "\n\n\nasync def" in body
                 else len(body)]
@@ -420,7 +421,7 @@ def test_a_persistent_effect_is_what_leds_idle_paints():
     exactly that one place. Get it wrong and the effect stops the first time
     somebody speaks to the Echo and never comes back.
     """
-    src  = (CONTROLLER / "em_controller.py").read_text()
+    src  = (CONTROLLER / "em_leds.py").read_text()
     body = src[src.index("async def leds_idle"):]
     body = body[:body.index("\n\n\n")]
     assert "em_ring_light.resting_anim" in body, (

@@ -31,10 +31,10 @@ SECTIONS: dict[str, dict] = {
     "wakeword": {
         "label": "Wake word",
         "keys": [
-            "owwModel", "owwThreshold", "owwSpeexNs",
+            "owwModel", "owwThreshold", "owwModel2", "owwThreshold2", "owwSpeexNs",
             "bargeInEnabled", "bargeInThreshold", "wakeArbitrationMs",
-            "owwOnDevice", "wakeSound", "wakeSoundLevel",
-            "wakeClipCapture", "wakeClipMinScore",
+            "owwOnDevice", "wakeSound", "wakeSoundLevel", "followUpTimeoutS",
+            "wakeClipCapture", "wakeClipMinScore", "wakeClipKeep",
         ],
     },
     "microphones": {
@@ -50,7 +50,7 @@ SECTIONS: dict[str, dict] = {
         "label": "Ring",
         "keys": [
             "ledScene", "ledListenColor", "ledThinkColor",
-            "remoteVolumeArc",
+            "ledFestive", "remoteVolumeArc",
             "meterAttack", "meterDecay", "meterFloor",
             "meterGamma", "meterRef", "meterCurve",
         ],
@@ -139,6 +139,17 @@ DEVICE_ONLY_KEYS: frozenset[str] = frozenset({"spotifyName", "airplayName"})
 # drops, and nobody reading the fleet setting would know.
 FLEET_KEYS: frozenset[str] = frozenset({"controllerEndpoints"})
 
+# The opposite: keys that are ONLY ever one device's, set on that device by
+# name and never inherited from the fleet, whatever the fleet holds. SSH is
+# remote root on one Echo, so a fleet value must never be able to turn it on
+# everywhere. Written only by POST /api/devices/{id}/ssh; a device without
+# its own value gets DEVICE_KEY_DEFAULTS, which is off. wakeClipUpload sends
+# audio from before each wake, so it too is one Echo's, by name
+# (POST /api/devices/{id}/wake_clip).
+DEVICE_KEY_DEFAULTS: dict = {"sshEnabled": False, "sshAuthorizedKeys": "",
+                             "wakeClipUpload": False}
+DEVICE_KEYS: frozenset[str] = frozenset(DEVICE_KEY_DEFAULTS)
+
 SECTION_IDS: tuple[str, ...] = tuple(SECTIONS)
 
 
@@ -174,7 +185,11 @@ def storable_keys(section_ids) -> set[str]:
     rather than assembling the union again. A migration that has already run
     keeps whatever expression it ran with.
     """
-    return keys_for(section_ids) | STATE_KEYS | DEVICE_ONLY_KEYS
+    # DEVICE_KEYS kam mit dem Sync vom 2026-12-29 dazu (sshEnabled,
+    # sshAuthorizedKeys, wakeClipUpload) und gehoert in dieselbe Menge:
+    # auch sie koennen nie geerbt werden, also ist ein Abschnitts-Gate
+    # genau das, was ihnen nicht passieren darf.
+    return keys_for(section_ids) | STATE_KEYS | DEVICE_ONLY_KEYS | DEVICE_KEYS
 
 
 def normalise(section_ids) -> list[str]:
@@ -209,11 +224,15 @@ def merge(global_cfg: dict, device_cfg: dict, section_ids) -> dict:
     for key in STATE_KEYS:
         if key in device_cfg:
             effective[key] = device_cfg[key]
-    # Same rule, different reason — see DEVICE_ONLY_KEYS. Taking the device's
-    # value when it has one is only half of it: when it has NONE, the fleet's
-    # must not leak in either, or every unnamed Echo answers to one name.
+    # DEVICE_ONLY_KEYS never come from the fleet, in EITHER direction (#332):
+    # the device's own value applies whether or not it overrides the section,
+    # and a device without one gets the empty string rather than the fleet's.
+    # Both halves matter — inheriting a name would have every unnamed Echo in
+    # the house answering to one name in the Spotify and AirPlay pickers.
     for key in DEVICE_ONLY_KEYS:
         effective[key] = device_cfg.get(key, "")
+    for key, default in DEVICE_KEY_DEFAULTS.items():
+        effective[key] = device_cfg.get(key, default)
     return effective
 
 

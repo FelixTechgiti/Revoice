@@ -64,7 +64,9 @@ def _ns(*, enabled="1", window="03:00-05:00", now_hhmm=(4, 0),
         "_auto_update_device_view": lambda row: row,
         "_get_cached_release": fake_release,
         "_run_update": fake_run_update,
-        "_push_log_event": fake_push,
+        # The tick logs through em_events.push_log directly, so the stub is
+        # the module rather than a helper name.
+        "em_events": types.SimpleNamespace(push_log=fake_push),
         "_update_errors": {},
         "_auto_update_halted": None,
         "_clear_auto_update_halt": None,   # replaced below

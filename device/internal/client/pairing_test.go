@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -111,7 +112,7 @@ func TestPairRepeaterRestartsAfterItStops(t *testing.T) {
 
 func TestPairHold(t *testing.T) {
 	var fired atomic.Int32
-	h := NewPairHold(func() { fired.Add(1) })
+	h := NewPairHold(func() bool { return true }, func() { fired.Add(1) })
 	h.hold = 30 * time.Millisecond
 
 	// A tap: forwarded, nothing fires.
@@ -146,6 +147,50 @@ func TestPairHold(t *testing.T) {
 	}
 }
 
+// A hold on an Echo that is already paired (on wss) fires nothing, and its
+// release goes on to HA as a long press (#841).
+func TestPairHoldNotNeeded(t *testing.T) {
+	var fired atomic.Int32
+	var needed atomic.Bool
+	h := NewPairHold(needed.Load, func() { fired.Add(1) })
+	h.hold = 30 * time.Millisecond
+
+	if h.Event(true) {
+		t.Fatal("the press was swallowed")
+	}
+	time.Sleep(60 * time.Millisecond)
+	if fired.Load() != 0 {
+		t.Fatal("a hold on a paired Echo started pairing")
+	}
+	if h.Event(false) {
+		t.Fatal("the release of an unneeded hold was swallowed")
+	}
+
+	// Asked when the hold completes: the link dropping mid-hold counts.
+	h.Event(true)
+	needed.Store(true)
+	time.Sleep(60 * time.Millisecond)
+	if fired.Load() != 1 || !h.Event(false) {
+		t.Fatal("a hold that became needed did not pair")
+	}
+}
+
+func TestPairingNeeded(t *testing.T) {
+	for _, c := range []struct{ connected, tls, want bool }{
+		{false, false, true}, // no link: the Echo that most needs it
+		{false, true, true},  // a stale TLS flag with no link
+		{true, false, true},  // plain: should be paired
+		{true, true, false},  // wss: paired, the token was accepted
+	} {
+		if got := pairingNeeded(c.connected, c.tls); got != c.want {
+			t.Errorf("connected=%v tls=%v: %v, want %v", c.connected, c.tls, got, c.want)
+		}
+	}
+	if PairHoldDuration != 7*time.Second {
+		t.Errorf("hold is %v, want 7s (#841)", PairHoldDuration)
+	}
+}
+
 // "Refused" must mean a controller answered with a certificate our CA did not
 // sign — never an unreachable one, which is the ordinary disconnected state.
 func TestRefusedByTLS(t *testing.T) {
@@ -169,5 +214,45 @@ func TestRefusedByTLS(t *testing.T) {
 	_, _, err = d.Dial("wss://"+addr+"/control", nil)
 	if err == nil || refusedByTLS(err) {
 		t.Fatalf("nothing listening is not a refusal: %v", err)
+	}
+}
+
+// A CA file that is present but unusable keeps the device a CA holder: no
+// plain dial except to ask to pair, never the token on one, and no wss dial
+// it cannot verify. Read as "no CA", it dialled plain with its token.
+func TestAnUnusableCAFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	ca, tok := dir+"/ca.pem", dir+"/token"
+	writeFile(t, ca, "-----BEGIN CERTIFICATE-----\nMIIB") // truncated push
+	writeFile(t, tok, "secret\n")
+
+	c := loadLinkCredsFrom(ca, tok)
+	if !c.holdsCA() || c.tlsConf != nil {
+		t.Fatalf("an unparseable CA must still count as held: %+v", c)
+	}
+	if got := c.headerFor("ws://10.99.0.1:8767").Get("X-EM-Token"); got != "" {
+		t.Fatalf("token sent on a plain dial: %q", got)
+	}
+	if plan := dialPlan(c.holdsCA(), c.tlsPortFor(8770), false); len(plan) != 0 {
+		t.Fatalf("outside a pairing window there must be nothing to dial, got %+v", plan)
+	}
+	plan := dialPlan(c.holdsCA(), c.tlsPortFor(8770), true)
+	if len(plan) != 1 || plan[0].tls || !plan[0].pairing {
+		t.Fatalf("in a pairing window: one plain dial asking to pair, got %+v", plan)
+	}
+}
+
+func TestAnAbsentCAIsStillPlain(t *testing.T) {
+	dir := t.TempDir()
+	c := loadLinkCredsFrom(dir+"/ca.pem", dir+"/token")
+	if c.holdsCA() {
+		t.Fatal("no CA file must not count as a CA holder")
+	}
+}
+
+func writeFile(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

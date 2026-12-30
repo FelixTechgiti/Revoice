@@ -1,6 +1,10 @@
 package server
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/wilbowes/EchoMuse/pkg/led"
+)
 
 // Mute arriving over the network is one-way: Home Assistant can close the
 // microphone and cannot open it. Only the physical button gives it back.
@@ -13,7 +17,12 @@ import "testing"
 func newTestMute() *muteController {
 	// No LED controller and no ADC on a host test; applyMute's tinymix exec
 	// and GPIO write both fail harmlessly and are not what is under test.
-	return &muteController{}
+	//
+	// ledCtrl is a GETTER returning nil rather than a nil field: since the
+	// 2026-12-29 sync showMuteLEDs calls it before checking the result, so a
+	// nil field panics where a nil Controller is the handled case. Same
+	// shape as link_state_test.go's.
+	return &muteController{ledCtrl: func() led.Controller { return nil }}
 }
 
 func TestMuteOnlyMutes(t *testing.T) {

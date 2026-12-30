@@ -24,23 +24,23 @@ CHUNK = 1 << 20
 
 
 def _load():
-    """The real `_pull_range_from_device`, with the real constants above it.
+    """The real `pull_range`, with the real constants above it.
 
     The constants are exec'd out of em_api rather than restated here: a test
     holding its own copy of the sentinels would pass while the device and the
     parser used different ones.
     """
-    src = (CONTROLLER / "em_api.py").read_text()
+    src = (CONTROLLER / "em_shell.py").read_text()
     head = src[src.index("PULL_CHUNK = 1 << 20"):
-               src.index("async def _pull_range_from_device")]
+               src.index("async def pull_range")]
     ns = {"asyncio": asyncio, "base64": base64, "hashlib": hashlib,
           "time": time, "_sh_quote": quote}
-    exec(head + apisrc.extract("_pull_range_from_device"), ns)
+    exec(head + apisrc.extract("pull_range"), ns)
     return ns
 
 
 NS = _load()
-PULL = NS["_pull_range_from_device"]
+PULL = NS["pull_range"]
 BEGIN, EOB, DONE = NS["_PULL_BEGIN"], NS["_PULL_EOB"], NS["_PULL_DONE"]
 
 

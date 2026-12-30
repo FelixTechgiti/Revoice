@@ -34,6 +34,13 @@ type Device struct {
 	// Wake word
 	OwwThreshold float64
 	OwwModel     string
+	// OwwModel2 / OwwThreshold2: a second wake word on the same Echo (#112),
+	// scored beside the first on shared features. Empty is one word.
+	OwwModel2     string
+	OwwThreshold2 float64
+	// OwwMinFrames is how many consecutive 80ms frames must clear the wake bar
+	// before on-device scoring reports a wake. 1 is the single-frame rule.
+	OwwMinFrames int
 	// BargeInEnabled / BargeInThreshold mirror the controller's barge-in
 	// settings. The device needs them for on-device scoring: while the speaker
 	// is streaming, the controller lowers its wake bar to BargeInThreshold
@@ -48,6 +55,9 @@ type Device struct {
 	// turn, so a privately listening Echo sends nothing; the button still
 	// works. Not stored: the controller pushes it on every connect.
 	WakeWordEnabled bool
+	// WakeClipUpload also sends the ~2 s before each wake, for finding out
+	// what set it off. Off unless this Echo's own setting turns it on.
+	WakeClipUpload bool
 	// DuckDb is how far MUSIC is attenuated while a voice turn plays over
 	// it, in dB (negative = quieter). Config rather than a constant because
 	// it is a taste parameter that needs iterating in a real room, the same
@@ -124,9 +134,10 @@ type Device struct {
 	// whole mic path (wake stream included) — defaults off until validated
 	// per deployment. AecDelayMs is the bulk write-to-ear latency the
 	// reference stream is shifted by; measured on hardware (2026-07-08)
-	// the right value is 0 — the mic side reads whole 160ms ALSA batches
-	// (see GetAudioStream), which eats most of the speaker's ≈340ms output
-	// buffering, and the filter tail absorbs the remainder. Values ≥100
+	// the right value is 0 — the mic side then read whole 160ms ALSA batches,
+	// which ate most of the speaker's ≈340ms output buffering, and the filter
+	// tail absorbed the remainder. Not re-measured since reads got shorter
+	// (#1238); it matters only on the software tap. Values ≥100
 	// made the echo arrive before its reference (non-causal → zero
 	// cancellation). AecTailMs is the adaptive filter length, which must
 	// cover residual delay error plus room reverb. Device clamps: delay
@@ -276,6 +287,7 @@ func (d *Device) loadDefaults() {
 	d.StartupVolume = envInt("STARTUP_VOLUME", 85)
 	d.VolumeButtonSound = envBool("VOLUME_BUTTON_SOUND", true)
 	d.OwwThreshold = envFloat("OWW_THRESHOLD", 0.5)
+	d.OwwMinFrames = envInt("OWW_MIN_FRAMES", 1)
 	d.OwwModel = envStr("OWW_MODEL", "hey_jarvis_v0.1")
 	d.OwwOnDevice = normaliseOnDevice(envStr("OWW_ON_DEVICE", OnDeviceOff))
 	d.BargeInThreshold = envFloat("BARGE_IN_THRESHOLD", 0.05)
@@ -348,8 +360,18 @@ func (d *Device) Apply(msg ConfigMessage) {
 	if msg.OwwThreshold > 0 {
 		d.OwwThreshold = msg.OwwThreshold
 	}
+	if msg.OwwMinFrames > 0 {
+		d.OwwMinFrames = msg.OwwMinFrames
+	}
 	if msg.OwwModel != "" {
 		d.OwwModel = msg.OwwModel
+	}
+	// A pointer: "" is meaningful, it takes the Echo back to one word.
+	if msg.OwwModel2 != nil {
+		d.OwwModel2 = *msg.OwwModel2
+	}
+	if msg.OwwThreshold2 > 0 {
+		d.OwwThreshold2 = msg.OwwThreshold2
 	}
 	if msg.OwwOnDevice != "" {
 		d.OwwOnDevice = normaliseOnDevice(msg.OwwOnDevice)
@@ -359,6 +381,9 @@ func (d *Device) Apply(msg ConfigMessage) {
 	}
 	if msg.WakeWordEnabled != nil {
 		d.WakeWordEnabled = *msg.WakeWordEnabled
+	}
+	if msg.WakeClipUpload != nil {
+		d.WakeClipUpload = *msg.WakeClipUpload
 	}
 	if msg.BargeInThreshold > 0 {
 		d.BargeInThreshold = msg.BargeInThreshold
@@ -545,20 +570,17 @@ func applyOutput(p *outchain.Params, msg ConfigMessage) {
 		p.GuardEnabled = *msg.BassGuardEnabled
 	}
 	if msg.BassGuardDb != nil {
-		p.GuardDB = *msg.BassGuardDb
+		p.GuardDb = *msg.BassGuardDb
 	}
 	if msg.LimiterEnabled != nil {
 		p.LimiterEnabled = *msg.LimiterEnabled
 	}
 	if msg.LimiterThreshold != nil {
-		p.LimiterThresholdDB = *msg.LimiterThreshold
+		p.LimiterThresholdDb = *msg.LimiterThreshold
 	}
 	if msg.LimiterRelease != nil {
-		p.LimiterReleaseMS = *msg.LimiterRelease
+		p.LimiterReleaseMs = *msg.LimiterRelease
 	}
-	// Policy rather than audio — the speaker resolves it against the plug
-	// position (outchain.Params.ForJack), which is not the controller's to
-	// know. Merged here because it arrives on the same push.
 	if msg.BassGuardJackBypass != nil {
 		p.GuardBypassOnJack = *msg.BassGuardJackBypass
 	}
@@ -587,6 +609,8 @@ func (d *Device) Snapshot() ConfigMessage {
 	// mutex-guarded struct.
 	bargeInEnabled := d.BargeInEnabled
 	wakeWordEnabled := d.WakeWordEnabled
+	wakeClipUpload := d.WakeClipUpload
+	owwModel2 := d.OwwModel2
 	agcEnabled := true
 	if d.AgcEnabled != nil {
 		agcEnabled = *d.AgcEnabled
@@ -643,12 +667,16 @@ func (d *Device) Snapshot() ConfigMessage {
 		VadSpeechMs:         d.VadSpeechMs,
 		VadSilenceMs:        d.VadSilenceMs,
 		OwwThreshold:        d.OwwThreshold,
+		OwwMinFrames:        d.OwwMinFrames,
 		OwwModel:            d.OwwModel,
+		OwwModel2:           &owwModel2,
+		OwwThreshold2:       d.OwwThreshold2,
 		OwwOnDevice:         d.OwwOnDevice,
 		BargeInEnabled:      &bargeInEnabled,
 		BargeInThreshold:    d.BargeInThreshold,
 		ResponseLevel:       d.ResponseLevel,
 		WakeWordEnabled:     &wakeWordEnabled,
+		WakeClipUpload:      &wakeClipUpload,
 		StartupVolume:       d.StartupVolume,
 		VolumeButtonSound:   &volumeButtonSound,
 		AdcDigitalGain:      &adcDigitalGain,
@@ -701,7 +729,10 @@ type ConfigMessage struct {
 	VadSpeechMs    int     `json:"vadSpeechMs,omitempty"`
 	VadSilenceMs   int     `json:"vadSilenceMs,omitempty"`
 	OwwThreshold   float64 `json:"owwThreshold,omitempty"`
+	OwwMinFrames   int     `json:"owwMinFrames,omitempty"`
 	OwwModel       string  `json:"owwModel,omitempty"`
+	OwwModel2      *string `json:"owwModel2,omitempty"`
+	OwwThreshold2  float64 `json:"owwThreshold2,omitempty"`
 	OwwOnDevice    string  `json:"owwOnDevice,omitempty"`
 	// ConsolePassword is the hashed record emOS's init checks before handing
 	// over a shell on the USB serial console. A POINTER, and it has to be: an
@@ -726,16 +757,12 @@ type ConfigMessage struct {
 	//
 	// Written to disk for init like the password above, and ignored on
 	// FireOS, which uses adbd.
-	// A pointer like every other bool here: false is the DEFAULT and the
-	// meaningful value to be able to send back, so `omitempty` on a plain
-	// bool would make turning it off indistinguishable from not sending it.
-	BassGuardJackBypass *bool  `json:"bassGuardJackBypass,omitempty"`
-	SendspinEnabled     *bool  `json:"sendspinEnabled,omitempty"`
-	SpotifyEnabled      *bool  `json:"spotifyEnabled,omitempty"`
-	SpotifyName         string `json:"spotifyName,omitempty"`
-	AirplayEnabled      *bool  `json:"airplayEnabled,omitempty"`
-	Airplay2Enabled     *bool  `json:"airplay2Enabled,omitempty"`
-	AirplayName         string `json:"airplayName,omitempty"`
+	SendspinEnabled *bool  `json:"sendspinEnabled,omitempty"`
+	SpotifyEnabled  *bool  `json:"spotifyEnabled,omitempty"`
+	SpotifyName     string `json:"spotifyName,omitempty"`
+	AirplayEnabled  *bool  `json:"airplayEnabled,omitempty"`
+	Airplay2Enabled *bool  `json:"airplay2Enabled,omitempty"`
+	AirplayName     string `json:"airplayName,omitempty"`
 	// Pointer, no omitempty: false is a meaningful value here and a plain
 	// bool would make "turn it off" indistinguishable from "not mentioned".
 	AirplayVolumeControl *bool    `json:"airplayVolumeControl"`
@@ -760,6 +787,16 @@ type ConfigMessage struct {
 	BleProxyConnections *bool  `json:"bleProxyConnections,omitempty"`
 	SendspinUnpaired    *bool  `json:"sendspinUnpaired,omitempty"`
 	SendspinName        string `json:"sendspinName,omitempty"`
+	// SSHEnabled and SSHAuthorizedKeys turn on emOS's SSH server for this
+	// Echo and say who may log in (Ed25519 public keys, authorized_keys
+	// form). POINTERS for ConsolePassword's reason: false and "" are the
+	// settings that matter. Written to disk for init (WriteSSHEnabled,
+	// WriteSSHKeys), never acted on here, because SSH must work when the
+	// firmware does not. Ignored on FireOS.
+	SSHEnabled        *bool   `json:"sshEnabled,omitempty"`
+	SSHAuthorizedKeys *string `json:"sshAuthorizedKeys,omitempty"`
+	// A pointer because false must turn it off again.
+	WakeClipUpload *bool `json:"wakeClipUpload,omitempty"`
 	// WakeSound: a pointer so "off" is distinguishable from absent.
 	WakeSound      *bool  `json:"wakeSound,omitempty"`
 	WakeSoundLevel string `json:"wakeSoundLevel,omitempty"`
@@ -777,6 +814,11 @@ type ConfigMessage struct {
 	LimiterEnabled   *bool     `json:"limiterEnabled,omitempty"`
 	LimiterThreshold *float64  `json:"limiterThreshold,omitempty"`
 	LimiterRelease   *float64  `json:"limiterRelease,omitempty"`
+	// BassGuardJackBypass (#231) is a pointer for the same reason as the
+	// rest: False is both the default and a value that has to be sendable,
+	// so a plain bool with omitempty would make turning it off
+	// indistinguishable from not sending it.
+	BassGuardJackBypass *bool `json:"bassGuardJackBypass,omitempty"`
 
 	// ListeningAnim: raw led_anim spec for the listening ring (#263).
 	// Carried as raw JSON so this package does not depend on the

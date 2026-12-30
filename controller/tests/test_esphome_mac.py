@@ -33,10 +33,10 @@ def test_serials_differing_only_in_stripped_characters_no_longer_collide():
     batch differing in the trailing letters became the same address and Home
     Assistant treated two Echoes as one.
     """
-    a = db.esphome_mac_for("G090LF1180440C9K")
-    b = db.esphome_mac_for("G090LF1180440C9R")
-    assert db._legacy_serialno_to_mac("G090LF1180440C9K") == \
-           db._legacy_serialno_to_mac("G090LF1180440C9R")   # the old bug
+    a = db.esphome_mac_for("G090LF5E6F7A8B9X")
+    b = db.esphome_mac_for("G090LF5E6F7A8B9Y")
+    assert db._legacy_serialno_to_mac("G090LF5E6F7A8B9X") == \
+           db._legacy_serialno_to_mac("G090LF5E6F7A8B9Y")   # the old bug
     assert a != b
 
 
@@ -49,7 +49,7 @@ def test_every_address_is_a_valid_locally_administered_unicast_mac():
     Guaranteed by the fixed prefix rather than by masking, so there is no bit
     for a later change to forget.
     """
-    for serial in ("G090LF1180440C95", "G0K0XY1180440C9K", "x", "", "ZZZZ"):
+    for serial in ("G090LF2B3C4D5E6F", "G090LFB2C3D4E5F6", "x", "", "ZZZZ"):
         mac = db.esphome_mac_for(serial)
         first = int(mac.split(":")[0], 16)
         assert first & 0x02, f"{mac} is not locally administered"
@@ -59,17 +59,17 @@ def test_every_address_is_a_valid_locally_administered_unicast_mac():
 
 def test_the_derivation_is_stable():
     """It has to survive restarts and rebuilds, or HA loses the device."""
-    assert db.esphome_mac_for("G090LF1180440C95") == \
-           db.esphome_mac_for("G090LF1180440C95")
+    assert db.esphome_mac_for("G090LF2B3C4D5E6F") == \
+           db.esphome_mac_for("G090LF2B3C4D5E6F")
 
 
 # ── Assign once, then never move ──────────────────────────────────────────────
 
 def test_a_mac_is_assigned_once_and_kept(fresh_db):
-    db.register_new_device("G090LF1180440C95", "10.0.0.9", "v2.12.0")
-    first = db.get_esphome_mac("G090LF1180440C95")
-    assert first == db.get_esphome_mac("G090LF1180440C95")
-    row = db.get_device("G090LF1180440C95")
+    db.register_new_device("G090LF2B3C4D5E6F", "10.0.0.9", "v2.12.0")
+    first = db.get_esphome_mac("G090LF2B3C4D5E6F")
+    assert first == db.get_esphome_mac("G090LF2B3C4D5E6F")
+    row = db.get_device("G090LF2B3C4D5E6F")
     assert row["esphome_mac"] == first
 
 
@@ -79,13 +79,13 @@ def test_a_stored_mac_wins_over_the_derivation(fresh_db):
     keeps the identity Home Assistant already holds, whatever the current
     derivation would say.
     """
-    db.register_new_device("G090LF1180440C95", "10.0.0.9", "v2.12.0")
+    db.register_new_device("G090LF2B3C4D5E6F", "10.0.0.9", "v2.12.0")
     with db._tx() as conn:
         conn.execute("UPDATE devices SET esphome_mac = ? WHERE device_id = ?",
-                     ("DE:AD:BE:EF:00:01", "G090LF1180440C95"))
-    assert db.get_esphome_mac("G090LF1180440C95") == "DE:AD:BE:EF:00:01"
-    assert db.get_esphome_mac("G090LF1180440C95") != \
-           db.esphome_mac_for("G090LF1180440C95")
+                     ("DE:AD:BE:EF:00:01", "G090LF2B3C4D5E6F"))
+    assert db.get_esphome_mac("G090LF2B3C4D5E6F") == "DE:AD:BE:EF:00:01"
+    assert db.get_esphome_mac("G090LF2B3C4D5E6F") != \
+           db.esphome_mac_for("G090LF2B3C4D5E6F")
 
 
 def test_an_unregistered_device_still_gets_an_answer(fresh_db):
@@ -104,7 +104,6 @@ def test_an_unregistered_device_still_gets_an_answer(fresh_db):
 
 def _legacy_fleet(tmp_path, serials):
     """A v18 database holding devices, then migrated to current."""
-    import sqlite3
     path = tmp_path / "legacy.db"
     db.init(str(path))
     for i, s in enumerate(serials):
@@ -121,6 +120,13 @@ def _legacy_fleet(tmp_path, serials):
     import re
     with db._tx() as conn:
         conn.execute("UPDATE devices SET esphome_mac = NULL")
+        # Indexes first: SQLite refuses to drop a column an index covers
+        # (v32's unique oidc identity), and they are derived from the same
+        # SQL for the same reason the columns are.
+        for sql in db.MIGRATIONS[18:]:
+            for index in re.findall(
+                    r"CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)", sql):
+                conn.execute(f"DROP INDEX IF EXISTS {index}")
         for sql in db.MIGRATIONS[18:]:
             for table, col in re.findall(
                     r"ALTER TABLE (\w+)\s+ADD COLUMN (\w+)", sql):
@@ -137,7 +143,7 @@ def test_a_device_with_a_unique_identity_keeps_it(tmp_path):
     registered these devices under the old value; a new one orphans the device
     row and every automation referencing its entities.
     """
-    serials = ["G090LF1180440C95", "G0K0XY1180440C11"]
+    serials = ["G090LF2B3C4D5E6F", "G090LFC3D4E5F6A7"]
     macs = _legacy_fleet(tmp_path, serials)
     for s in serials:
         assert macs[s] == db._legacy_serialno_to_mac(s)
@@ -150,7 +156,7 @@ def test_a_colliding_pair_is_split_and_the_oldest_keeps_its_identity(tmp_path):
     actually holds — and the other, which was being overwritten, gets a new
     identity and appears properly for the first time.
     """
-    a, b = "G090LF1180440C9K", "G090LF1180440C9R"
+    a, b = "G090LF5E6F7A8B9X", "G090LF5E6F7A8B9Y"
     assert db._legacy_serialno_to_mac(a) == db._legacy_serialno_to_mac(b)
     macs = _legacy_fleet(tmp_path, [a, b])
     assert macs[a] == db._legacy_serialno_to_mac(a)      # oldest keeps it
@@ -159,8 +165,8 @@ def test_a_colliding_pair_is_split_and_the_oldest_keeps_its_identity(tmp_path):
 
 
 def test_the_migration_leaves_every_device_with_a_distinct_identity(tmp_path):
-    serials = ["G090LF1180440C95", "G090LF1180440C9K", "G090LF1180440C9R",
-               "G090LF1180440FRK", "G090LF1180440FRR"]
+    serials = ["G090LF2B3C4D5E6F", "G090LF5E6F7A8B9X", "G090LF5E6F7A8B9Y",
+               "G090LFA1B2C3D4E5", "G090LF9C0D1E2F3A"]
     macs = _legacy_fleet(tmp_path, serials)
     assert len(set(macs.values())) == len(serials)
 
@@ -176,18 +182,30 @@ def test_migrations_are_append_only():
     rather than edited — which is the mistake this guards, and the one that
     broke every stats write and disconnect-looped the fleet when it happened.
     """
-    assert len(db.MIGRATIONS) == 32
-    # Every index is one past upstream's: this fork's v25 (emos_ver) sits at
-    # 24, so each of upstream's later migrations lands one slot further on.
-    # Spelled out rather than computed, because the stored schema_version is
-    # an INDEX into this list and a shift that nothing checks is a migration
-    # applied to the wrong schema.
+    # 35, not upstream's 34: this fork inserted `emos_ver` at index 24, so
+    # every later schema version is one ahead. The number is still pinned
+    # deliberately — bumping it is the moment somebody adding a migration has
+    # to confirm they APPENDED rather than edited.
+    assert len(db.MIGRATIONS) == 35
+    # v35 is its own entry (OIDC identity, added by _fixup_v35), not appended
+    # onto v34.
+    assert db._MIGRATION_FIXUPS[35].__name__ == "_fixup_v35"
+    assert "35" in db.MIGRATIONS[34] and "oidc" not in db.MIGRATIONS[33]
+    # Indices from here up are ONE AHEAD of upstream's: the fork inserted
+    # emos_ver at index 24, so every migration after it shifted.
+    #
+    # v34 is its own entry (prev_clean), not appended onto v33.
+    assert "prev_clean" in db.MIGRATIONS[33]
+    assert "prev_clean" not in db.MIGRATIONS[32]
     # v31 is its own entry (emos_version, emos_build), not appended onto v30.
     assert "emos_version" in db.MIGRATIONS[30]
     assert "emos_version" not in db.MIGRATIONS[29]
     # v30 is its own entry (wake_samples), not appended onto v29.
     assert "wake_samples" in db.MIGRATIONS[29]
     assert "wake_samples" not in db.MIGRATIONS[28]
+    # v25 is the fork's own insertion, and the reason for the shift.
+    assert "emos_ver" in db.MIGRATIONS[24]
+    assert "emos_ver" not in db.MIGRATIONS[23]
     # v29 is its own entry (device_boots, device_wear), not appended onto v28.
     assert "device_wear" in db.MIGRATIONS[28]
     assert "device_boots" in db.MIGRATIONS[28]
@@ -195,8 +213,6 @@ def test_migrations_are_append_only():
     # v28 is its own entry (token_confirmed_at), not appended onto v27.
     assert "token_confirmed_at" in db.MIGRATIONS[27]
     assert "token_confirmed_at" not in db.MIGRATIONS[26]
-    # v25 is this fork's own (emos_ver), and upstream has nothing there.
-    assert "emos_ver" in db.MIGRATIONS[24]
     assert "esphome_mac" in db.MIGRATIONS[18]
     assert "esphome_mac" not in db.MIGRATIONS[17]
     # v20 is its own entry and did not get appended onto v19's.

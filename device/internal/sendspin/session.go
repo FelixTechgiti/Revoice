@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -80,6 +81,9 @@ var errProtocol = errors.New("sendspin: protocol error")
 // run drives the connection to its end. Every exit path closes the socket.
 func (s *session) run() {
 	defer s.close()
+	// s.dec is only touched from this goroutine (the reader), so it is
+	// freed here rather than in close, which other goroutines call.
+	defer func() { s.dec.close() }()
 	s.ws.SetReadLimit(maxReadBytes)
 	if err := s.handshake(); err != nil {
 		log.Printf("[sendspin] %s: handshake failed: %v", s.remote, err)
@@ -177,8 +181,11 @@ func (s *session) dispatch(env envelope) error {
 	case "stream/clear":
 		var r streamRoles
 		json.Unmarshal(env.Payload, &r)
-		if r.covers("player") && s.isAdmitted() {
-			s.c.player.clear()
+		if r.covers("player") {
+			s.dec.reset()
+			if s.isAdmitted() {
+				s.c.player.clear()
+			}
 		}
 	case "stream/end":
 		var r streamRoles
@@ -370,10 +377,27 @@ func (s *session) onPairing(p *activatePairing) error {
 	}
 	s.stagedPSK = psk
 	s.setQuiet(true)
-	// 9.1.1: the Pairing PSK flow is client/pair-finalize alone. The current
-	// spec puts a client/pair-init before it, which 9.1.1 rejects as out of
-	// sequence and fails the pairing.
-	return s.sendJSON("client/pair-finalize", pairFinalize{LongTermPSK: b64u(psk)}, true)
+	for _, m := range pskFlow(s.pairingIndex, psk) {
+		if err := s.sendJSON(m.typ, m.payload, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type outMsg struct {
+	typ     string
+	payload any
+}
+
+// pskFlow is the client's half of the Pairing PSK flow (pairing.md): pair-init
+// then pair-finalize, without waiting for the server in between. index is
+// the count of pairing server/activate messages since the last handshake.
+func pskFlow(index int, psk []byte) []outMsg {
+	return []outMsg{
+		{"client/pair-init", pairInit{PairingIndex: index}},
+		{"client/pair-finalize", pairFinalize{LongTermPSK: b64u(psk)}},
+	}
 }
 
 func (s *session) playerRole() bool {
@@ -402,7 +426,8 @@ func (s *session) isAdmitted() bool { return s.c.isAdmitted(s) }
 // and moves the device out of its group, so it must never be sent merely
 // because the clock is still converging. The spec's rule — never true before
 // the clock has converged — is kept by holding the first report until it
-// has (sendState), about 0.4s after activation against 9.1.1's 5s allowance.
+// has (sendState), two round trips after activation (onTime) against 9.1.1's
+// 5s allowance.
 func (s *session) available() bool { return !s.c.external() }
 
 // sendState reports availability and the player's state: on activation, on
@@ -427,10 +452,10 @@ func (s *session) sendState() {
 		Player: &playerState{
 			Volume:            set.Volume,
 			Muted:             set.Muted,
-			StaticDelayMs:     set.StaticDelayMs,
+			OutputDelayMs:     set.StaticDelayMs,
 			RequiredLeadMs:    requiredLeadMs,
-			MinBufferMs:       minBufferMs,
-			SupportedCommands: []string{"set_static_delay"},
+			MinBufferMs:       s.c.minBufferMs(),
+			SupportedCommands: s.playerCommands(),
 		},
 	})
 }
@@ -438,7 +463,8 @@ func (s *session) sendState() {
 // requiredLeadMs and minBufferMs size the server's lead. Generous on purpose:
 // this fleet's links stall for seconds (#139/#140), and the music plane that
 // works on them runs 4s ahead. A group plays at its slowest member's lead,
-// so this is also the start latency of any group an Echo is in.
+// so this is also the start latency of any group an Echo is in. minBufferMs
+// is the floor: SetMinBuffer raises it while the BLE proxy needs room.
 const (
 	requiredLeadMs = 2000
 	minBufferMs    = 2000
@@ -449,10 +475,20 @@ func (s *session) onTime(t serverTime) {
 	offset := float64((t.ServerReceived-t.ClientTransmitted)+(t.ServerTransmitted-now)) / 2
 	delay := float64((now-t.ClientTransmitted)-(t.ServerTransmitted-t.ServerReceived)) / 2
 	s.filter.update(pyRound(offset), pyRound(delay), now)
+	if !s.filter.synchronized() {
+		// Ask again at once rather than on timeSync's 200ms ladder: until
+		// the clock converges the first client/state is held, and 10.x
+		// holds this player's audio until that state arrives, then joins it
+		// to a stream already running as a late joiner, skipping ahead by
+		// its lead (~2s lost at a cold start, docs/history/device.md
+		// 2026-11-10). Two round trips instead of 200ms closes the window.
+		s.send("client/time", clientTime{ClientTransmitted: nowUs()})
+		return
+	}
 	s.mu.Lock()
 	due := s.stateDue
 	s.mu.Unlock()
-	if due && s.filter.synchronized() {
+	if due {
 		s.sendState()
 	}
 }
@@ -472,6 +508,7 @@ func (s *session) timeSync(stop <-chan struct{}) {
 }
 
 func (s *session) onStreamStart(f streamFormat) {
+	s.dec.close()
 	d, err := newDecoder(f)
 	if err != nil {
 		log.Printf("[sendspin] %v", err)
@@ -491,6 +528,7 @@ func (s *session) endStream() {
 	if s.streaming && s.isAdmitted() {
 		s.c.player.clear()
 	}
+	s.dec.close()
 	s.dec, s.streaming = nil, false
 	s.c.changed()
 }
@@ -501,7 +539,7 @@ func (s *session) onAudio(msg []byte) {
 	if s.dec == nil || !s.isAdmitted() || s.c.external() {
 		return
 	}
-	ts, payload, err := chunkPayload(msg, s.dec.f.Codec)
+	ts, payload, err := chunkPayload(msg)
 	if err != nil {
 		return
 	}
@@ -516,7 +554,32 @@ func (s *session) onAudio(msg []byte) {
 	s.mu.Unlock()
 }
 
+// playerCommands is this session's client/state supported_commands.
+func (s *session) playerCommands() []string {
+	s.mu.Lock()
+	cat := s.psk.cat
+	s.mu.Unlock()
+	return playerCommands(cat, len(s.c.store.paired()) > 0)
+}
+
+// playerCommands: what a server may set (roles/player/v1.md, Supported
+// commands). The list in client/state is the only one a server reads.
+// 'set_output_delay' is withheld on an unpaired session (pairing or
+// Sentinel PSK) once the device holds any pairing record: the spec's MUST
+// NOT, so a server without a record cannot move a paired Echo's delay.
+func playerCommands(cat pskCategory, hasRecord bool) []string {
+	cmds := []string{"volume", "mute"}
+	if cat == catLongTerm || !hasRecord {
+		cmds = append(cmds, "set_output_delay")
+	}
+	return cmds
+}
+
 func (s *session) onCommand(c playerCommand) {
+	// A command absent from the latest supported_commands is ignored.
+	if !slices.Contains(s.playerCommands(), c.Command) {
+		return
+	}
 	set := s.c.store.settings()
 	switch c.Command {
 	case "volume":
@@ -527,13 +590,9 @@ func (s *session) onCommand(c playerCommand) {
 		if c.Mute != nil {
 			set.Muted = *c.Mute
 		}
-	case "set_static_delay", "set_output_delay":
-		v := c.StaticDelayMs
-		if v == nil {
-			v = c.OutputDelayMs
-		}
-		if v != nil {
-			set.StaticDelayMs = clamp(*v, 0, 5000)
+	case "set_output_delay":
+		if c.OutputDelayMs != nil {
+			set.StaticDelayMs = clamp(*c.OutputDelayMs, 0, 5000)
 		}
 	default:
 		return

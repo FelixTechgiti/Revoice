@@ -1,21 +1,15 @@
-/* Prove the DNS proxy answers bytes bionic's own client can read.
+/* Prove init.c takes DNS from the DHCP lease, by the spec (#1066).
  *
- * This exists because every way of getting it wrong is SILENT on hardware.
- * getaddrinfo returns EAI_NODATA whatever the cause, nothing is logged at
- * either end, and the program that asked reports only that a name did not
- * resolve — which is indistinguishable from the network being down, from a
- * wrong nameserver, and from the socket not being there at all. There is no
- * observation on the device that separates them.
+ * A wrong answer here is silent on hardware: the Echo keeps its address and
+ * its controller (found over mDNS, reached by IP), and only names stop
+ * resolving, which reads as a broken network rather than a broken parser.
+ * The cases are RFC 2131's message, RFC 2132's option 6 (a multiple of four
+ * bytes, at least four) and option 52 overload, RFC 3396's concatenation of a
+ * repeated option, and the resolver's three-server limit. The udhcpc hook is
+ * run in a real shell with a fake busybox.
  *
- * The one that would have shipped is the addrinfo LENGTH. Every caller is a
- * 32-bit bionic process, so the struct on the wire is 32 bytes; built for
- * FireOS 5's aarch64 kernel this init's own `struct addrinfo` is 48. Writing
- * sizeof would pass every compile, work on one kernel and refuse every name on
- * the other — and the second case is the one that has never been through a
- * full install, so it would have been found by a user.
- *
- * init.c is included whole, the same trick ringsim.c, pwcheck.c, tmoutcheck.c
- * and wpacheck.c use, so this drives the real functions rather than a copy.
+ * init.c is included whole, the same trick wpacheck.c uses, so this drives
+ * the real functions rather than copies.
  *
  *   cc -O2 -o dnscheck dnscheck.c && ./dnscheck
  */
@@ -23,10 +17,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/wait.h>
 
-#define LEDDIR "/tmp/emos-dnscheck"
-#define main   init_main_unused
+#define LEDDIR       "/tmp/emos-dnscheck"
+#define RESOLV_CONF  "/tmp/emos-dnscheck.resolv"
+#define DHCPCD_LEASE "/tmp/emos-dnscheck.lease"
+#define UDHCPC_DNS   "/tmp/emos-dnscheck.udhcpc"
+#define UDHCPC_BOUND "/tmp/emos-dnscheck.bound"
+#define DHCPCD_LEASE_DIR "/tmp/emos-dnscheck.d"
+#define main         init_main_unused
 
 #include "init.c"
 
@@ -34,439 +32,275 @@
 
 static int failures;
 
-static void ok(const char *label, int cond, const char *detail)
+static void expect(const char *label, int ok, const char *got)
 {
-    if (cond) {
+    if (ok)
         printf("ok    %s\n", label);
-    } else {
-        printf("FAIL  %s%s%s\n", label, detail ? ": " : "", detail ? detail : "");
+    else {
+        printf("FAIL  %s: %s\n", label, got);
         failures++;
     }
 }
 
-static unsigned rd32be(const unsigned char *p)
+/* A BOOTREPLY with `opts` in the options field (no end option added). */
+static size_t reply(unsigned char *b, const unsigned char *opts, size_t n)
 {
-    return ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16)
-         | ((unsigned)p[2] << 8) | p[3];
+    memset(b, 0, 240);
+    b[0] = 2;
+    b[236] = 99; b[237] = 130; b[238] = 83; b[239] = 99;
+    memcpy(b + 240, opts, n);
+    return 240 + n;
 }
 
-/* ── The wire structs ────────────────────────────────────────────────────── */
-
-static void check_ai_wire(void)
+static void servers(const char *label, const unsigned char *b, size_t n, const char *want)
 {
-    ok("the addrinfo on the wire is 32 bytes, never this init's sizeof",
-       AI_WIRE_LEN == 32, NULL);
-
-    unsigned char b[AI_WIRE_LEN];
-    ai_wire(b, 0x11, AF_INET, SOCK_STREAM, IPPROTO_TCP, 16);
-
-    int v;
-    memcpy(&v, b + 0,  4); ok("ai_flags at offset 0",    v == 0x11, NULL);
-    memcpy(&v, b + 4,  4); ok("ai_family at offset 4",   v == AF_INET, NULL);
-    memcpy(&v, b + 8,  4); ok("ai_socktype at offset 8", v == SOCK_STREAM, NULL);
-    memcpy(&v, b + 12, 4); ok("ai_protocol at offset 12",v == IPPROTO_TCP, NULL);
-    memcpy(&v, b + 16, 4); ok("ai_addrlen at offset 16", v == 16, NULL);
-
-    /* The client nulls the three pointers itself, but a blob carrying rubbish
-     * there would still be wrong: it is what a future field would land in. */
-    int tail_clear = 1;
-    for (int i = 20; i < AI_WIRE_LEN; i++)
-        if (b[i]) tail_clear = 0;
-    ok("everything past ai_addrlen is zero", tail_clear, NULL);
+    uint32_t ns[RESOLV_MAXNS];
+    char got[256];
+    int c = lease_dns(b, n, ns, RESOLV_MAXNS);
+    resolv_text(ns, c, "", got, sizeof got);
+    expect(label, strcmp(got, want) == 0, got[0] ? got : "(none)");
 }
 
-static void check_sin_wire(void)
+static void text(const char *label, const char *in, const char *want)
 {
-    unsigned char b[16];
-    uint32_t addr;
-    inet_pton(AF_INET, "192.168.178.140", &addr);
-    sin_wire(b, addr, 443);
-
-    unsigned short fam;
-    memcpy(&fam, b, 2);
-    ok("sin_family is HOST order", fam == AF_INET, NULL);
-    ok("sin_port is NETWORK order", b[2] == 0x01 && b[3] == 0xbb, NULL);
-    ok("sin_addr is network order, unswapped end to end",
-       b[4] == 192 && b[5] == 168 && b[6] == 178 && b[7] == 140, NULL);
+    uint32_t ns[RESOLV_MAXNS];
+    char got[256];
+    resolv_text(ns, text_dns(in, ns, RESOLV_MAXNS), "", got, sizeof got);
+    expect(label, strcmp(got, want) == 0, got[0] ? got : "(none)");
 }
 
-/* ── Query building ──────────────────────────────────────────────────────── */
-
-static void check_query(void)
+static void slurp(const char *path, char *out, size_t sz)
 {
-    unsigned char q[512];
-    int n = dns_build_query(q, sizeof q, "apresolve.spotify.com", 1, 0xbeef);
-
-    ok("a query is built", n > 12, NULL);
-    ok("the id rides the header", q[0] == 0xbe && q[1] == 0xef, NULL);
-    ok("recursion is requested", q[2] == 0x01, NULL);
-    ok("one question, no answers", q[5] == 1 && q[7] == 0, NULL);
-    ok("labels are length-prefixed",
-       q[12] == 9 && !memcmp(q + 13, "apresolve", 9) && q[22] == 7, NULL);
-    ok("the name ends with a zero label and A/IN follows",
-       q[n - 5] == 0 && q[n - 4] == 0 && q[n - 3] == 1
-       && q[n - 2] == 0 && q[n - 1] == 1, NULL);
-
-    char toolong[80];
-    memset(toolong, 'a', sizeof toolong - 1);
-    toolong[sizeof toolong - 1] = 0;
-    ok("a label over 63 bytes is REFUSED, not truncated",
-       dns_build_query(q, sizeof q, toolong, 1, 1) < 0,
-       "a truncated name asks about a different host and answers confidently");
-
-    ok("a name that will not fit the buffer is refused",
-       dns_build_query(q, 20, "apresolve.spotify.com", 1, 1) < 0, NULL);
-}
-
-/* ── Answer parsing ──────────────────────────────────────────────────────── */
-
-/* Build an answer by hand: one question, then `n` records. Compression is used
- * for every owner name, because a real server does and a parser that only
- * handles the uncompressed form works against a test and not against a
- * router. */
-static int build_answer(unsigned char *m, unsigned id, int rcode,
-                        int with_cname, const char *const *ips, int n)
-{
-    int off = 0;
-    m[off++] = (unsigned char)(id >> 8);
-    m[off++] = (unsigned char)id;
-    m[off++] = 0x81;                        /* QR + RD */
-    m[off++] = (unsigned char)(0x80 | rcode);
-    m[off++] = 0; m[off++] = 1;             /* QDCOUNT */
-    int ancount_at = off;
-    m[off++] = 0; m[off++] = (unsigned char)(n + (with_cname ? 1 : 0));
-    m[off++] = 0; m[off++] = 0;
-    m[off++] = 0; m[off++] = 0;
-
-    m[off++] = 4; memcpy(m + off, "test", 4); off += 4;
-    m[off++] = 3; memcpy(m + off, "com", 3);  off += 3;
-    m[off++] = 0;
-    m[off++] = 0; m[off++] = 1;
-    m[off++] = 0; m[off++] = 1;
-
-    if (with_cname) {
-        m[off++] = 0xc0; m[off++] = 12;     /* compressed owner */
-        m[off++] = 0; m[off++] = 5;         /* CNAME */
-        m[off++] = 0; m[off++] = 1;
-        m[off++] = 0; m[off++] = 0; m[off++] = 0; m[off++] = 60;
-        m[off++] = 0; m[off++] = 8;         /* rdlength */
-        m[off++] = 5; memcpy(m + off, "other", 5); off += 5;
-        m[off++] = 0xc0; m[off++] = 17;     /* pointer to "com" */
-    }
-
-    for (int i = 0; i < n; i++) {
-        m[off++] = 0xc0; m[off++] = 12;
-        m[off++] = 0; m[off++] = 1;         /* A */
-        m[off++] = 0; m[off++] = 1;
-        m[off++] = 0; m[off++] = 0; m[off++] = 0; m[off++] = 60;
-        m[off++] = 0; m[off++] = 4;
-        uint32_t a;
-        inet_pton(AF_INET, ips[i], &a);
-        memcpy(m + off, &a, 4); off += 4;
-    }
-    (void)ancount_at;
-    return off;
-}
-
-static void check_parse(void)
-{
-    unsigned char m[512];
-    uint32_t out[8];
-    const char *ips[] = { "104.18.1.1", "104.18.2.2" };
-
-    int len = build_answer(m, 0x1234, 0, 0, ips, 2);
-    int n = dns_parse_a(m, len, 0x1234, out, 8);
-    ok("both A records come back", n == 2, NULL);
-    char buf[32];
-    inet_ntop(AF_INET, &out[0], buf, sizeof buf);
-    ok("the first address survives the round trip", !strcmp(buf, "104.18.1.1"), buf);
-
-    len = build_answer(m, 0x1234, 0, 1, ips, 2);
-    n = dns_parse_a(m, len, 0x1234, out, 8);
-    ok("a CNAME in front of the A records is walked past", n == 2, NULL);
-
-    len = build_answer(m, 0x1234, 0, 0, ips, 2);
-    ok("an answer to somebody else's query is refused",
-       dns_parse_a(m, len, 0x9999, out, 8) < 0,
-       "a late reply to a previous lookup would otherwise be taken");
-
-    len = build_answer(m, 0x1234, 3 /* NXDOMAIN */, 0, ips, 0);
-    ok("NXDOMAIN is refused rather than read as zero addresses",
-       dns_parse_a(m, len, 0x1234, out, 8) < 0, NULL);
-
-    len = build_answer(m, 0x1234, 0, 0, ips, 2);
-    ok("a truncated message is refused, not parsed off the end",
-       dns_parse_a(m, len - 3, 0x1234, out, 8) < 0, NULL);
-
-    ok("a message shorter than a header is refused",
-       dns_parse_a(m, 4, 0x1234, out, 8) < 0, NULL);
-
-    unsigned char q[4] = { 0, 0, 0, 0 };
-    ok("skipping a name stops at a pointer rather than chasing a loop",
-       dns_skip_name((unsigned char[]){ 0xc0, 0x00 }, 2, 0) == 2, NULL);
-    (void)q;
-}
-
-/* ── The request line ────────────────────────────────────────────────────── */
-
-static void check_gai_parse(void)
-{
-    struct gai_req r;
-
-    ok("a full request parses",
-       gai_parse("getaddrinfo apresolve.spotify.com 443 0 0 1 6 0", &r) == 0
-       && !strcmp(r.host, "apresolve.spotify.com")
-       && !strcmp(r.serv, "443") && r.socktype == 1, NULL);
-
-    ok("^ means NULL for both host and service",
-       gai_parse("getaddrinfo ^ ^ -1 -1 -1 -1 0", &r) == 0
-       && r.host[0] == 0 && r.serv[0] == 0, NULL);
-
-    ok("the no-hints form with -1 everywhere parses",
-       gai_parse("getaddrinfo spotify.com ^ -1 -1 -1 -1 0", &r) == 0
-       && r.family == -1 && r.socktype == -1, NULL);
-
-    ok("a short line is refused", gai_parse("getaddrinfo spotify.com", &r) < 0, NULL);
-    ok("another command is refused", gai_parse("gethostbyname spotify.com 2 0", &r) < 0, NULL);
-
-    ok("a numeric service becomes its port", serv_port("443") == 443, NULL);
-    ok("no service is port 0", serv_port("") == 0, NULL);
-    ok("an unknown service name does not fail the lookup", serv_port("gopher") == 0, NULL);
-}
-
-/* ── End to end, over a real socket ──────────────────────────────────────── */
-
-/* Drive dnsproxy_serve exactly as bionic does and read the reply back byte for
- * byte. A literal address is used so nothing here needs a nameserver — the
- * point is the FRAMING, which is what the client is strict about. */
-static void check_serve_literal(void)
-{
-    int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
-        ok("socketpair", 0, strerror(errno));
+    out[0] = 0;
+    FILE *f = fopen(path, "r");
+    if (!f)
         return;
-    }
-
-    pid_t p = fork();
-    if (p == 0) {
-        close(sv[0]);
-        dnsproxy_serve(sv[1]);
-        close(sv[1]);
-        _exit(0);
-    }
-    close(sv[1]);
-
-    const char *req = "getaddrinfo 1.2.3.4 443 0 2 1 6 0";
-    write(sv[0], req, strlen(req) + 1);      /* the NUL is part of it */
-
-    unsigned char r[512];
-    int n = 0, got;
-    while ((got = (int)read(sv[0], r + n, sizeof r - (size_t)n)) > 0)
-        n += got;
-    close(sv[0]);
-    waitpid(p, NULL, 0);
-
-    ok("the reply opens with the 4-byte code 222", n >= 4 && !memcmp(r, "222 ", 4),
-       n >= 4 ? (char[]){ r[0], r[1], r[2], r[3], 0 } : "nothing");
-    if (n < 4)
-        return;
-
-    int off = 4;
-    ok("the addrinfo is announced as 32 bytes",
-       rd32be(r + off) == AI_WIRE_LEN, NULL);
-    off += 4;
-
-    int fam;
-    memcpy(&fam, r + off + 4, 4);
-    ok("the entry is AF_INET", fam == AF_INET, NULL);
-    off += AI_WIRE_LEN;
-
-    ok("the sockaddr is announced as 16 bytes", rd32be(r + off) == 16, NULL);
-    off += 4;
-    ok("the port asked for comes back", r[off + 2] == 0x01 && r[off + 3] == 0xbb, NULL);
-    ok("a literal address is NOT sent to a nameserver",
-       r[off + 4] == 1 && r[off + 5] == 2 && r[off + 6] == 3 && r[off + 7] == 4, NULL);
-    off += 16;
-
-    ok("the canonical name is absent", rd32be(r + off) == 0, NULL);
-    off += 4;
-
-    ok("the list is terminated by a zero length", rd32be(r + off) == 0, NULL);
-    off += 4;
-    ok("and nothing follows it", off == n, NULL);
+    size_t r = fread(out, 1, sz - 1, f);
+    out[r] = 0;
+    fclose(f);
 }
 
-/* A failure has to be a code the client rejects FOLLOWED BY four more bytes:
- * it reads four, and on anything but 222 it consumes four more before giving
- * up. Sending only the code leaves the caller blocked in fread. */
-static void check_serve_failure(void)
+static void put(const char *path, const void *b, size_t n)
 {
-    int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0)
-        return;
-
-    pid_t p = fork();
-    if (p == 0) {
-        close(sv[0]);
-        dnsproxy_serve(sv[1]);
-        close(sv[1]);
-        _exit(0);
-    }
-    close(sv[1]);
-
-    const char *req = "getaddrinfo ^ ^ -1 -1 -1 -1 0";   /* no host to resolve */
-    write(sv[0], req, strlen(req) + 1);
-
-    unsigned char r[64];
-    int n = 0, got;
-    while ((got = (int)read(sv[0], r + n, sizeof r - (size_t)n)) > 0)
-        n += got;
-    close(sv[0]);
-    waitpid(p, NULL, 0);
-
-    ok("a failure answers a code that is not 222", n >= 4 && memcmp(r, "222 ", 4), NULL);
-    ok("and eight bytes in total, or the caller blocks in fread", n == 8, NULL);
-}
-
-/* ── gethostbyname, the other half of the same socket ────────────────────── */
-
-static void check_ghbn_parse(void)
-{
-    struct ghbn_req g;
-    ok("a gethostbyname line parses",
-       ghbn_parse("gethostbyname 0 apresolve.spotify.com 2", &g) == 0
-       && !strcmp(g.name, "apresolve.spotify.com") && g.af == AF_INET, NULL);
-
-    /* The netid comes FIRST here and second nowhere — the order differs from
-     * getaddrinfo's line, and getting it the other way round would read the
-     * netid as the hostname and resolve "0". */
-    ok("the netid is the first field, not the host",
-       ghbn_parse("gethostbyname 12 spotify.com 2", &g) == 0
-       && !strcmp(g.name, "spotify.com"), g.name);
-
-    ok("a caret is no host", ghbn_parse("gethostbyname 0 ^ 2", &g) == 0
-       && g.name[0] == 0, NULL);
-    ok("a getaddrinfo line is refused",
-       ghbn_parse("getaddrinfo spotify.com ^ 0 0 0 0 0", &g) < 0, NULL);
-    ok("a short line is refused", ghbn_parse("gethostbyname 0", &g) < 0, NULL);
-}
-
-/* The hostent framing, read back exactly as `android_read_hostent` does:
- * name, aliases until a zero length, addrtype, length, addresses until a zero
- * length. A literal is used so this needs no nameserver. */
-static void check_serve_hostent(void)
-{
-    int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
-        ok("socketpair", 0, strerror(errno));
-        return;
-    }
-
-    pid_t p = fork();
-    if (p == 0) {
-        close(sv[0]);
-        dnsproxy_serve(sv[1]);
-        close(sv[1]);
-        _exit(0);
-    }
-    close(sv[1]);
-
-    const char *req = "gethostbyname 0 1.2.3.4 2";
-    write(sv[0], req, strlen(req) + 1);
-
-    unsigned char r[512];
-    int n = 0, got;
-    while ((got = (int)read(sv[0], r + n, sizeof r - (size_t)n)) > 0)
-        n += got;
-    close(sv[0]);
-    waitpid(p, NULL, 0);
-
-    ok("the hostent reply opens with 222", n >= 4 && !memcmp(r, "222 ", 4),
-       n >= 4 ? (char[]){ r[0], r[1], r[2], r[3], 0 } : "nothing");
-    if (n < 4)
-        return;
-
-    int off = 4;
-    unsigned nlen = rd32be(r + off);
-    off += 4;
-    /* The client uses these bytes as a C string, so the NUL has to be IN the
-     * length — netd sends strlen+1 and this must match. */
-    ok("the name carries its NUL", nlen == strlen("1.2.3.4") + 1, NULL);
-    ok("the name is the one asked for",
-       nlen && !memcmp(r + off, "1.2.3.4", nlen - 1) && r[off + nlen - 1] == 0,
-       NULL);
-    off += (int)nlen;
-
-    ok("the alias list is empty and terminated", rd32be(r + off) == 0, NULL);
-    off += 4;
-
-    ok("the family is AF_INET", (int)rd32be(r + off) == AF_INET, NULL);
-    off += 4;
-    ok("h_length is 4", rd32be(r + off) == 4, NULL);
-    off += 4;
-
-    ok("one address, announced at h_length", rd32be(r + off) == 4, NULL);
-    off += 4;
-    ok("a literal address is NOT sent to a nameserver",
-       r[off] == 1 && r[off + 1] == 2 && r[off + 2] == 3 && r[off + 3] == 4,
-       NULL);
-    off += 4;
-
-    ok("the address list is terminated by a zero length",
-       rd32be(r + off) == 0, NULL);
-    off += 4;
-    ok("and nothing follows it", off == n, NULL);
-}
-
-/* Failure has the same shape as getaddrinfo's, because the client reads it
- * with the same four-then-four dance. */
-static void check_serve_hostent_failure(void)
-{
-    const char *cases[] = {
-        "gethostbyname 0 ^ 2",          /* no host */
-        "gethostbyname 0 spotify.com 10", /* AF_INET6: no AAAA here */
-    };
-    for (unsigned c = 0; c < sizeof cases / sizeof *cases; c++) {
-        int sv[2];
-        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0)
-            return;
-        pid_t p = fork();
-        if (p == 0) {
-            close(sv[0]);
-            dnsproxy_serve(sv[1]);
-            close(sv[1]);
-            _exit(0);
-        }
-        close(sv[1]);
-        write(sv[0], cases[c], strlen(cases[c]) + 1);
-
-        unsigned char r[64];
-        int n = 0, got;
-        while ((got = (int)read(sv[0], r + n, sizeof r - (size_t)n)) > 0)
-            n += got;
-        close(sv[0]);
-        waitpid(p, NULL, 0);
-
-        ok("a refused gethostbyname answers a code that is not 222",
-           n >= 4 && memcmp(r, "222 ", 4), cases[c]);
-        ok("and eight bytes in total, or the caller blocks in fread",
-           n == 8, cases[c]);
-    }
+    FILE *f = fopen(path, "w");
+    fwrite(b, 1, n, f);
+    fclose(f);
 }
 
 int main(void)
 {
-    check_ai_wire();
-    check_sin_wire();
-    check_query();
-    check_parse();
-    check_gai_parse();
-    check_serve_literal();
-    check_serve_failure();
-    check_ghbn_parse();
-    check_serve_hostent();
-    check_serve_hostent_failure();
+    unsigned char b[1024];
+    size_t n;
 
-    printf("\n%s\n", failures ? "FAILURES" : "all good");
-    return failures ? 1 : 0;
+    /* --- RFC 2132 3.8: option 6 ------------------------------------------ */
+    static const unsigned char one[] = { 53,1,5, 3,4,10,0,0,1, 6,4,10,0,0,53, 255 };
+    n = reply(b, one, sizeof one);
+    servers("one server", b, n, "nameserver 10.0.0.53\n");
+
+    static const unsigned char three[] = { 6,12, 1,1,1,1, 8,8,8,8, 9,9,9,9, 255 };
+    n = reply(b, three, sizeof three);
+    servers("three servers, in order", b, n,
+            "nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 9.9.9.9\n");
+
+    static const unsigned char five[] = { 6,20, 1,1,1,1, 2,2,2,2, 3,3,3,3, 4,4,4,4, 5,5,5,5, 255 };
+    n = reply(b, five, sizeof five);
+    servers("more than three: the first three (MAXNS)", b, n,
+            "nameserver 1.1.1.1\nnameserver 2.2.2.2\nnameserver 3.3.3.3\n");
+
+    static const unsigned char none[] = { 53,1,5, 3,4,10,0,0,1, 255 };
+    n = reply(b, none, sizeof none);
+    servers("no option 6", b, n, "");
+
+    static const unsigned char odd[] = { 6,5, 1,1,1,1,1, 255 };
+    n = reply(b, odd, sizeof odd);
+    servers("length not a multiple of 4: refused", b, n, "");
+
+    static const unsigned char zero[] = { 6,0, 255 };
+    n = reply(b, zero, sizeof zero);
+    servers("zero-length option 6 (minimum is 4): refused", b, n, "");
+
+    static const unsigned char trunc[] = { 6,8, 1,1,1,1 };
+    n = reply(b, trunc, sizeof trunc);
+    servers("option runs past the end: refused", b, n, "");
+
+    static const unsigned char trunc_hdr[] = { 6 };
+    n = reply(b, trunc_hdr, sizeof trunc_hdr);
+    servers("option cut after its code: refused", b, n, "");
+
+    static const unsigned char noend[] = { 6,4, 10,0,0,53 };
+    n = reply(b, noend, sizeof noend);
+    servers("no end option: the area's end ends it", b, n, "nameserver 10.0.0.53\n");
+
+    static const unsigned char pads[] = { 0,0, 6,4, 10,0,0,53, 0, 255, 6,4, 7,7,7,7 };
+    n = reply(b, pads, sizeof pads);
+    servers("pads skipped, nothing read after end", b, n, "nameserver 10.0.0.53\n");
+
+    static const unsigned char junk[] = { 6,12, 0,0,0,0, 255,255,255,255, 10,0,0,53, 255 };
+    n = reply(b, junk, sizeof junk);
+    servers("0.0.0.0 and broadcast dropped", b, n, "nameserver 10.0.0.53\n");
+
+    static const unsigned char dup[] = { 6,8, 10,0,0,53, 10,0,0,53, 255 };
+    n = reply(b, dup, sizeof dup);
+    servers("duplicate dropped", b, n, "nameserver 10.0.0.53\n");
+
+    /* --- RFC 3396: a repeated option is one option ----------------------- */
+    static const unsigned char split[] = { 6,6, 1,1,1,1, 2,2, 3,4,10,0,0,1, 6,2, 2,2, 255 };
+    n = reply(b, split, sizeof split);
+    servers("option 6 split across instances is joined", b, n,
+            "nameserver 1.1.1.1\nnameserver 2.2.2.2\n");
+
+    /* --- RFC 2132 9.3: option 52 overload -------------------------------- */
+    static const unsigned char ovl_file[] = { 52,1,1, 255 };
+    n = reply(b, ovl_file, sizeof ovl_file);
+    { static const unsigned char f[] = { 6,4, 10,0,0,53, 255 }; memcpy(b + 108, f, sizeof f); }
+    servers("overload 1: servers in the file field", b, n, "nameserver 10.0.0.53\n");
+
+    static const unsigned char ovl_both[] = { 6,4, 1,1,1,1, 52,1,3, 255 };
+    n = reply(b, ovl_both, sizeof ovl_both);
+    { static const unsigned char f[] = { 6,4, 2,2,2,2, 255 }; memcpy(b + 108, f, sizeof f); }
+    { static const unsigned char s[] = { 6,4, 3,3,3,3, 255 }; memcpy(b + 44, s, sizeof s); }
+    servers("overload 3: options, then file, then sname", b, n,
+            "nameserver 1.1.1.1\nnameserver 2.2.2.2\nnameserver 3.3.3.3\n");
+
+    static const unsigned char no_ovl[] = { 255 };
+    n = reply(b, no_ovl, sizeof no_ovl);
+    { static const unsigned char f[] = { 6,4, 10,0,0,53, 255 }; memcpy(b + 108, f, sizeof f); }
+    servers("file field ignored without option 52", b, n, "");
+
+    /* --- RFC 2131 message ------------------------------------------------- */
+    n = reply(b, one, sizeof one);
+    b[0] = 1;
+    servers("a BOOTREQUEST is not a lease", b, n, "");
+    n = reply(b, one, sizeof one);
+    b[239] = 0;
+    servers("wrong magic cookie", b, n, "");
+    servers("shorter than the fixed header", b, 239, "");
+
+    /* --- udhcpc's $dns ---------------------------------------------------- */
+    text("udhcpc: two servers", "10.0.0.53 1.1.1.1\n", "nameserver 10.0.0.53\nnameserver 1.1.1.1\n");
+    text("udhcpc: empty", "\n", "");
+    text("udhcpc: junk tokens skipped", "abc 1.2.3 1.2.3.4.5 256.1.1.1 1.1.1.1x 9.9.9.9",
+         "nameserver 9.9.9.9\n");
+    text("udhcpc: four-digit octet skipped", "0010.0.0.1 8.8.8.8", "nameserver 8.8.8.8\n");
+
+    /* --- the fallback ----------------------------------------------------- */
+    {
+        char got[256];
+        resolv_text(NULL, 0, "192.168.1.1", got, sizeof got);
+        expect("no servers: the gateway", strcmp(got, "nameserver 192.168.1.1\n") == 0, got);
+        expect("no servers, no gateway: nothing to write",
+               resolv_text(NULL, 0, "", got, sizeof got) == 0, got);
+    }
+
+    /* --- current_dns: which source, and a stale lease ---------------------- */
+    {
+        uint32_t ns[RESOLV_MAXNS];
+        char got[256];
+        unlink(UDHCPC_DNS);
+        n = reply(b, one, sizeof one);
+        put(DHCPCD_LEASE, b, n);
+        lease_snapshot();
+        resolv_text(ns, current_dns(ns, RESOLV_MAXNS), "", got, sizeof got);
+        expect("the lease found at boot is not believed", got[0] == 0, got);
+        n = reply(b, three, sizeof three);
+        put(DHCPCD_LEASE, b, n);
+        resolv_text(ns, current_dns(ns, RESOLV_MAXNS), "", got, sizeof got);
+        expect("a lease dhcpcd rewrote is", strncmp(got, "nameserver 1.1.1.1\n", 19) == 0, got);
+        put(UDHCPC_DNS, "4.4.4.4\n", 8);
+        resolv_text(ns, current_dns(ns, RESOLV_MAXNS), "", got, sizeof got);
+        expect("udhcpc's file wins when present", strcmp(got, "nameserver 4.4.4.4\n") == 0, got);
+        unlink(DHCPCD_LEASE);
+        unlink(UDHCPC_DNS);
+        lease_snapshot();
+        put(DHCPCD_LEASE, b, n);
+        resolv_text(ns, current_dns(ns, RESOLV_MAXNS), "", got, sizeof got);
+        expect("no lease at boot, one now: believed", got[0] != 0, "(none)");
+        unlink(DHCPCD_LEASE);
+    }
+
+    /* --- update_resolv writes the file ----------------------------------- */
+    {
+        char got[256];
+        unlink(RESOLV_CONF);
+        put(UDHCPC_DNS, "10.0.0.53\n", 10);
+        update_resolv();
+        slurp(RESOLV_CONF, got, sizeof got);
+        expect("update_resolv writes the lease's server",
+               strcmp(got, "nameserver 10.0.0.53\n") == 0, got);
+        put(UDHCPC_DNS, "10.0.0.54\n", 10);
+        update_resolv();
+        slurp(RESOLV_CONF, got, sizeof got);
+        expect("a renewal with a new server rewrites it",
+               strcmp(got, "nameserver 10.0.0.54\n") == 0, got);
+        unlink(UDHCPC_DNS);
+        unlink(RESOLV_CONF);
+    }
+
+    /* --- the udhcpc hook, in a shell --------------------------------------- */
+    {
+        char script[1024], got[512];
+        const char *bb = "/tmp/emos-dnscheck.bb";
+        static const char fake[] = "#!/bin/sh\n[ \"$1\" = mv ] && { shift; exec mv \"$@\"; }\n"
+                                  "echo \"$*\" >> /tmp/emos-dnscheck.log\n";
+        put(bb, fake, sizeof fake - 1);
+        chmod(bb, 0755);
+        int sl = udhcpc_hook(script, sizeof script, bb);
+        expect("hook fits its buffer with a long busybox path",
+               udhcpc_hook(script, sizeof script,
+                           "/system/vendor/xbin/busybox-armv7l-static-1.36") < (int)sizeof script, "");
+        udhcpc_hook(script, sizeof script, bb);
+        /* The hook's #! names /system/bin/sh; run it with the host's. */
+        put("/tmp/emos-dnscheck.sh", script, (size_t)sl);
+        unlink("/tmp/emos-dnscheck.log");
+        unlink(UDHCPC_DNS);
+        int rc = system("interface=wlan0 ip=10.0.0.9 subnet=255.255.255.0 "
+                        "router='10.0.0.1 10.0.0.2' dns='10.0.0.53 1.1.1.1' "
+                        "sh /tmp/emos-dnscheck.sh bound");
+        slurp(UDHCPC_DNS, got, sizeof got);
+        expect("hook: bound writes $dns", rc == 0 && strcmp(got, "10.0.0.53 1.1.1.1\n") == 0, got);
+        slurp("/tmp/emos-dnscheck.log", got, sizeof got);
+        expect("hook: replaces the default route with the first router",
+               strstr(got, "route del default\nroute add default gw 10.0.0.1\n") != NULL, got);
+        rc = system("interface=wlan0 ip=10.0.0.9 subnet=255.255.255.0 router=10.0.0.1 dns= "
+                    "sh /tmp/emos-dnscheck.sh renew");
+        slurp(UDHCPC_DNS, got, sizeof got);
+        expect("hook: a lease without DNS empties the file",
+               rc == 0 && strcmp(got, "\n") == 0, got);
+        put(UDHCPC_DNS, "7.7.7.7\n", 8);
+        rc = system("dns=9.9.9.9 sh /tmp/emos-dnscheck.sh deconfig");
+        slurp(UDHCPC_DNS, got, sizeof got);
+        expect("hook: other events leave it alone",
+               rc == 0 && strcmp(got, "7.7.7.7\n") == 0, got);
+        unlink(UDHCPC_DNS);
+    }
+
+    printf(failures ? "\n%d failure(s)\n" : "\ndnscheck: all ok\n", failures);
+    /* --- the lease directory dhcpcd writes into ------------------------- */
+    {
+        struct stat sb;
+        uid_t u = getuid();
+        gid_t g = getgid();
+        rmdir(DHCPCD_LEASE_DIR);
+        expect("lease dir: made when missing",
+               lease_dir_ready(DHCPCD_LEASE_DIR, u, g) == 0 && stat(DHCPCD_LEASE_DIR, &sb) == 0
+                   && S_ISDIR(sb.st_mode) && (sb.st_mode & 07777) == 0770, "not 0770");
+        chmod(DHCPCD_LEASE_DIR, 0700);
+        expect("lease dir: mode put right",
+               lease_dir_ready(DHCPCD_LEASE_DIR, u, g) == 0 && stat(DHCPCD_LEASE_DIR, &sb) == 0
+                   && (sb.st_mode & 07777) == 0770, "mode left wrong");
+        struct stat before;
+        stat(DHCPCD_LEASE_DIR, &before);
+        sleep(1);
+        lease_dir_ready(DHCPCD_LEASE_DIR, u, g);
+        stat(DHCPCD_LEASE_DIR, &sb);
+        expect("lease dir: nothing written when already right",
+               sb.st_ctime == before.st_ctime, "ctime moved");
+        rmdir(DHCPCD_LEASE_DIR);
+        put(DHCPCD_LEASE_DIR, "x", 1);
+        expect("lease dir: a file in the way is refused",
+               lease_dir_ready(DHCPCD_LEASE_DIR, u, g) != 0, "accepted a file");
+        unlink(DHCPCD_LEASE_DIR);
+    }
+
+    return failures != 0;
 }

@@ -191,9 +191,12 @@ def test_a_failure_never_waits_longer_than_the_interval_itself():
 # that, and it is the whole bug.
 
 import ast
-import textwrap
 
-EM_API = Path(__file__).resolve().parents[1] / "em_api.py"
+# Seit dem Upstream-Sync vom 2026-12-29 wohnt das Release-Polling in
+# em_releases, nicht mehr in em_api: upstream hat die Datei von 9250 auf
+# 300 Zeilen zerlegt. Der Waechter zeigt auf das Modul, das die Anfrage
+# heute stellt — sonst prueft er eine Datei, die nichts mehr tut.
+EM_API = Path(__file__).resolve().parents[1] / "em_releases.py"
 
 
 def _api_tree() -> ast.Module:
@@ -240,31 +243,38 @@ def test_the_shared_fetcher_asks_the_gate_before_it_asks_github():
     )
 
 
-def test_the_emos_poll_spaces_its_attempts_not_only_its_successes():
-    fn = _function(_api_tree(), "_get_cached_emos_release")
+def test_the_dashboard_poll_does_not_reach_github() -> None:
+    """The second half of #409, which upstream solved better.
 
-    assigns = [n for n in ast.walk(fn)
-               if isinstance(n, ast.Assign)
-               and any(isinstance(t, ast.Name) and t.id == "_emos_retry_at"
-                       for t in n.targets)]
-    assert assigns, (
-        "_get_cached_emos_release never sets _emos_retry_at, so a failing "
-        "fetch has no gate at all and /api/devices polls GitHub on every "
-        "dashboard refresh."
-    )
+    On this fork `/api/devices` called `_get_cached_emos_release`, whose
+    interval gate was keyed on the last SUCCESS — so while the fetch kept
+    failing there was no gate at all and an open dashboard spent a request a
+    minute, for ever, feeding the very limit it was waiting out. Measured on
+    2026-12-29 as three emOS polls exactly sixty seconds apart.
 
-    # Every one of them must sit directly in the function body. One tucked
-    # into `if fresh:` is the original bug wearing the fix's name.
-    top_level = {id(stmt) for stmt in fn.body}
-    assert any(id(a) in top_level for a in assigns), (
-        "_emos_retry_at is only assigned inside a branch. It has to move on "
-        "a FAILED attempt too — that is the half that made the fault "
-        "self-sustaining."
+    Upstream removed the call instead of pacing it: the device view reads
+    `em_releases.emos_latest_version()`, which is a stored value. A read
+    cannot be rate-limited, so the fault is gone by construction rather than
+    by a timer — and this guards the property that makes that true.
+    """
+    view = (Path(__file__).resolve().parents[1] / "em_device_view.py").read_text()
+    assert "emos_latest_version" in view, (
+        "the device view no longer reads the stored emOS version — if it "
+        "fetches instead, every dashboard refresh is a GitHub request"
     )
+    for forbidden in ("fetch_emos(", "await em_releases.fetch_emos"):
+        assert forbidden not in view, (
+            f"em_device_view calls {forbidden} — /api/devices runs on every "
+            "dashboard poll, so a fetch there is the #409 fault returning"
+        )
 
 
 def test_the_check_button_can_say_it_was_the_rate_limit():
-    code = _code_only(_function(_api_tree(), "_post_check_release"))
+    # The gate moved into _github_releases with the 2026-12-29 sync, which is
+    # where it belongs: every releases poll goes through that one fetcher, so
+    # a new selector cannot be added without it. fetch_emos reaches the gate
+    # through it rather than asking twice.
+    code = _code_only(_function(_api_tree(), "_github_releases"))
     assert "_gh_gate.blocked_for" in code, (
         "POST /api/releases/check cannot tell a throttle from a missing "
         "release. The dashboard shows its message verbatim in an alert, so "

@@ -3,10 +3,10 @@ Updating emOS on a device that is already running it, over the network (#573).
 
 The image cannot be shipped — it carries the device's own kernel and DTBs — so
 an update is a REBUILD: read the running image off the boot partition, keep its
-kernel and cmdline byte for byte, swap the ramdisk for one built from the
-release's init, and write it back. `em_emos_build` does the packing; this
-module holds every decision around it, so they can be tested without a device
-or aiohttp. `em_api._run_emos_update_locked` only carries.
+kernel and cmdline byte for byte (on the Dot 3, all but the cmdline's ramdisk
+size), swap the ramdisk for one built from the release's init, and write it
+back. `em_emos_build` does the packing; this module holds every decision
+around it, so they can be tested without a device or aiohttp. `em_emos_ota._run_update_locked` only carries.
 
 amonet 1 and 2 need no separate path. The running image is on mmcblk0p10 on
 both (emos/init/init.c hardcodes it for its own rollback), and everything that
@@ -76,10 +76,15 @@ _MD5 = re.compile(r"\b([0-9a-f]{32})\b")
 # ── Versions ─────────────────────────────────────────────────────────────────
 
 def version_key(text):
-    """("emos-v0.9", "0.9", "emos-v0.9-3-gabc1234") -> (0, 9, 0, commits).
+    """An ordering key for an emOS version, or None when it is not one.
 
-    None when it is not a version: the wizard stamps "0.1" for a hand-picked
-    init and build.sh stamps `git describe`, so both forms are in the field.
+      emos-v0.11-ea.1  <  emos-v0.11-ea.2  <  emos-v0.11  <  emos-v0.11-3-gabc
+
+    ("emos-v0.9", "0.9", "emos-v0.9-3-gabc1234") all parse; the wizard stamps
+    "0.1" for a hand-picked init and build.sh stamps `git describe`, so both
+    forms are in the field. Early Access is -ea.N, as firmware's is
+    (version.firmware_key), and orders before the GA of its number; the last
+    form is a build past a tag, ahead of it.
     """
     t = (text or "").strip()
     t = t.removeprefix("emos-").lstrip("v")
@@ -88,8 +93,42 @@ def version_key(text):
     if not 2 <= len(nums) <= 3 or not all(n.isdigit() for n in nums):
         return None
     nums = [int(n) for n in nums] + [0] * (3 - len(nums))
-    commits = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-    return (*nums, commits)
+    rest = parts[1:]
+    stage, ea = 1, 0
+    if rest and rest[0].startswith("ea."):
+        if not rest[0][3:].isdigit():
+            return None
+        stage, ea = 0, int(rest[0][3:])
+        rest = rest[1:]
+    commits = int(rest[0]) if rest and rest[0].isdigit() else 0
+    return (*nums, stage, ea, commits)
+
+
+def is_ea(version) -> bool:
+    k = version_key(version)
+    return k is not None and k[3] == 0
+
+
+def choose_release(releases, include_ea: bool):
+    """The newest emOS release this controller may install, from GitHub's
+    release list: published, an emos-v* tag, carrying `init` (the asset every
+    release has had; init32 is in the bundle). A GA controller skips
+    prereleases AND anything named -ea.N, so neither a missing flag nor a
+    mislabelled release reaches the GA fleet; EA and dev controllers take
+    both. By version, not list order."""
+    best, best_key = None, None
+    for r in releases or []:
+        tag = r.get("tag_name", "")
+        if r.get("draft") or not tag.startswith("emos-v"):
+            continue
+        if not include_ea and (r.get("prerelease") or is_ea(tag)):
+            continue
+        if not any(a.get("name") == "init" for a in r.get("assets", [])):
+            continue
+        k = version_key(tag)
+        if k is not None and (best_key is None or k > best_key):
+            best, best_key = r, k
+    return best
 
 
 def can_target(version) -> bool:
@@ -251,6 +290,43 @@ def reference_problems(image: bytes, device_osr: dict) -> list:
     return problems
 
 
+def _cmdline(image: bytes):
+    """The header's cmdline, or None unless it ends in a NUL followed only by
+    NULs (the field's padding)."""
+    text, nul, rest = image[64:576].partition(b"\0")
+    if not nul or rest.strip(b"\0"):
+        return None
+    return text
+
+
+def _same_cmdline(reference: bytes, image: bytes) -> bool:
+    """Whether the rebuilt image's cmdline is the reference's.
+
+    Byte for byte, except on a board whose bootloader ignores the header's
+    ramdisk size (the Dot 3, `build.CMDLINE_RECIPES`): it is given as
+    `initrd=<addr>,<size>` on the cmdline instead, so a new ramdisk MUST change
+    that one token. There the rebuilt cmdline has to carry exactly one, saying
+    the ramdisk the new header describes, and once it is taken out of both the
+    rest has to be the same tokens in the same order (split on single spaces,
+    so a changed run of spaces is a changed token). Where it sits is not
+    compared: the wizard's first build puts it before `emos.system=`, a
+    rebuild after it.
+    """
+    ref, new = _cmdline(reference), _cmdline(image)
+    if ref is None or new is None:
+        return False
+    ref_toks, new_toks = ref.split(b" "), new.split(b" ")
+    key = build.INITRD_KEY.encode()
+    if not any(t.startswith(key) for t in ref_toks):
+        return ref == new
+    rsize, raddr = struct.unpack("<II", image[16:24])
+    want = f"{build.INITRD_KEY}{raddr:#x},{rsize}".encode()
+    if [t for t in new_toks if t.startswith(key)] != [want]:
+        return False
+    return ([t for t in ref_toks if not t.startswith(key)]
+            == [t for t in new_toks if not t.startswith(key)])
+
+
 def built_problems(reference: bytes, image: bytes, version: str,
                    partition_bytes: int) -> list:
     """Why a rebuilt image must not be written, or [].
@@ -269,8 +345,10 @@ def built_problems(reference: bytes, image: bytes, version: str,
     if _regions(image)[0] != _regions(reference)[0]:
         problems.append("the kernel differs from the one read off the device")
     # Sizes aside (the ramdisk's changes), the header up to the id is the
-    # addresses, the product name and the cmdline.
-    if image[20:576] != reference[20:576] or image[8:16] != reference[8:16]:
+    # addresses, the product name and the cmdline; the cmdline's own ramdisk
+    # size, where it has one, is _same_cmdline's.
+    if (image[20:64] != reference[20:64] or image[8:16] != reference[8:16]
+            or not _same_cmdline(reference, image)):
         problems.append("the load addresses or the command line changed")
     if stored_id(image) != computed_id(image):
         problems.append("the built image's id does not match its contents")
@@ -338,11 +416,19 @@ def rollback_text(rec: dict, running) -> str:
             f"unconfirmed boots; the Echo is running {running}")
 
 
-def mark_verdict(mark: dict, running_build) -> str:
+def mark_verdict(mark: dict, running_build, boot_id=None) -> str:
     """What a mark found on a connected device means.
 
     "none"      no mark.
     "confirm"   it names the build that is running: the update worked.
+    "pending"   the boot partition holds the image the mark names, but the
+                Echo has not booted it yet (the link dropped, or the controller
+                restarted, between the write and the reboot). The mark must
+                stay: init trials that image on its next boot (trial_state in
+                init.c compares the mark to the partition's header id).
+                Treating this as rolled back deleted the mark, so the new image
+                booted untrialled and was promoted to known-good (persona
+                review 2026-12-19).
     "rolled_back"  it names another: init restored the previous image (an init
                 that predates the mark leaves it behind).
     """
@@ -350,6 +436,8 @@ def mark_verdict(mark: dict, running_build) -> str:
         return "none"
     if mark.get("build") and mark.get("build") == running_build:
         return "confirm"
+    if boot_id and mark.get("id") == boot_id:
+        return "pending"
     return "rolled_back"
 
 
@@ -575,6 +663,8 @@ def status_cmd() -> str:
     """What a connected emOS device is running, and any mark it carries."""
     return (f"echo OSR_BEGIN; cat {OS_RELEASE} 2>/dev/null; echo OSR_END; "
             f"echo MARK_BEGIN; cat {TRIAL_MARK} 2>/dev/null; echo MARK_END; "
+            f"echo HDR_BEGIN; busybox dd if={BOOT_DEV} bs={BLOCK} count=1 "
+            f"2>/dev/null | busybox base64; echo HDR_END; "
             f"echo \"STATE:$(cat {BOOT_STATE} 2>/dev/null)\"; "
             f"echo \"UPTIME:$(cat /proc/uptime 2>/dev/null)\"; "
             f"[ -e {NEW_IMG} ] && echo NEWIMG:left; "
@@ -599,7 +689,14 @@ def parse_status(out: str) -> dict:
             "state": _line(out, "STATE:"),
             "uptime": _uptime(_line(out, "UPTIME:")),
             "leftover": _line(out, "NEWIMG:") == "left",
-            "rollback": parse_rollback(_between(out, "RB_BEGIN", "RB_END"))}
+            "rollback": parse_rollback(_between(out, "RB_BEGIN", "RB_END")),
+            "boot_id": _header_id(_b64(_between(out, "HDR_BEGIN", "HDR_END")))}
+
+
+def _header_id(header: bytes):
+    """The boot partition's header id, or None when it was not read (an
+    older reply, or a short read): unknown must never look like a match."""
+    return stored_id(header) if len(header) >= 596 else None
 
 
 def _uptime(text: str):
@@ -613,7 +710,7 @@ def _uptime(text: str):
 #
 # Written against `io`, the handful of things only the controller can do, so
 # the whole sequence runs in a test against a simulated device with a real
-# shell (tests/test_emos_update_flow.py). em_api._EmosIO is the real one.
+# shell (tests/test_emos_update_flow.py). em_emos_ota._EmosIO is the real one.
 #
 #   await io.sh(cmd, timeout) -> str    run on the device; "" if it could not
 #   await io.send(data, dest) -> str    verified file push; "" ok, else why
@@ -699,7 +796,8 @@ async def run_update(io) -> str:
     await io.step(f"Building emOS {version} for this device's {arch} kernel")
     try:
         info = await io.offload(build.build_emos_image, reference, init_bin,
-                                version, "", sbin, None)
+                                version, "", sbin, None,
+                                getattr(io, "board", None))
     except build.BuildError as e:
         raise Refused(f"{e}" + UNCHANGED)
     image = info["image"]
@@ -841,7 +939,10 @@ async def settle_on_connect(sh):
     st = parse_status(await sh(status_cmd(), 30.0))
     if not st:
         return {}, "none"
-    verdict = mark_verdict(st["mark"], st["build"])
+    verdict = mark_verdict(st["mark"], st["build"], st.get("boot_id"))
+    if verdict == "pending":
+        # Written, not yet booted: leave the mark and the image for init.
+        return st, verdict
     # init removes the mark when it restores the old image, so a rollback
     # nobody watched leaves no mark — only the image that was pushed. Found on
     # C95, 2026-10-02: rolled back with the controller stopped, 7MB left on

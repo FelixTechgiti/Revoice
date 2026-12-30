@@ -106,6 +106,18 @@ dass es jemand merkt.
 zu retten — siehe die Recovery-Hinweise im XDA-Thread. Flashe nichts weiter
 darauf, bevor du nachgefragt hast.
 
+### The Dot boot-loops on one computer but not on another.
+**The USB port can't power it.** The Dot draws the most as it enters TWRP,
+when the ring turns bright white, and a weak port lets it brown out and
+restart. Its own adapter supplies 9 W (5.2 V at 1.8 A); a computer's
+USB 2.0 port need supply only 2.5 W (0.5 A).
+
+To confirm a lack of power, boot into TWRP on a wall charger rated 1.8 A
+or more. A charger carries no data, so it cannot finish the unlock, but a Dot that
+stops looping on it has a power problem. Then finish from another computer.
+One owner's Dot looped on a desktop's ports, reached TWRP at once on a
+charger, and finished from a different computer.
+
 ---
 
 ## Der Einrichtungsassistent
@@ -204,7 +216,8 @@ every new install stops until the wizard's WiFi step. Red means a saved
 network did not connect within two minutes. Neither is a failed flash.
 
 If the wizard can't open the console to finish, open it yourself (below) and
-run `em-wifi`: it scans, you pick a network by number and type the password
+run `em-wifi`: it scans, you pick a network by number (or `h` to type a
+hidden network's name) and type the password
 ([#810](https://github.com/wilbowes/EchoMuse/issues/810),
 [#825](https://github.com/wilbowes/EchoMuse/issues/825)).
 
@@ -244,7 +257,7 @@ dem er verbunden ist (oder `not connected`), und wo die Logs liegen.
 ### Der Echo ist im WLAN, verbindet sich aber nie mit dem Controller.
 Der Echo findet den Controller per mDNS, und das überquert weder Subnetze
 noch VLANs. Beide ins selbe Netz stellen, oder dem Echo eine
-[feste Controller-Adresse](configuration.md#controller-adresse) geben. Zum
+[feste Controller-Adresse](configuration.md#static-controller-endpoint) geben. Zum
 Nachsehen die Konsole öffnen und `tail -n 40 /tmp/server.log` laufen lassen:
 wiederholte Zeilen `mDNS: no server found` heißen, dass die Suche das Problem
 ist.
@@ -334,7 +347,7 @@ Hintergrund: [#235](https://github.com/wilbowes/EchoMuse/issues/235).
 
 ### Wie aktualisiere ich den Controller?
 ```
-docker compose pull && docker compose up -d
+docker compose -f docker-compose.deploy.yml pull && docker compose -f docker-compose.deploy.yml up -d
 ```
 oder aktualisiere das Add-on aus Home Assistant heraus. **Der Update-Hinweis
 im Dashboard ist ein Hinweis und bleibt es** — der Controller ist dein

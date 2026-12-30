@@ -121,7 +121,12 @@ def test_every_outcome_explains_itself():
 import ast
 from pathlib import Path
 
-_API = Path(__file__).resolve().parents[1] / "em_api.py"
+# Die beiden Installationspfade liegen seit dem Sync vom 2026-12-29 in
+# em_routes_fork; der Waechter folgt dem Code, nicht dem Dateinamen.
+# Die beiden Installationspfade: der angeklickte in em_routes_fork, der
+# automatische in em_endpoint_sync. Der Waechter liest beide.
+_API = Path(__file__).resolve().parents[1] / "em_routes_fork.py"
+_SYNC = Path(__file__).resolve().parents[1] / "em_endpoint_sync.py"
 
 
 def _installers() -> dict[str, ast.AST]:
@@ -132,7 +137,7 @@ def _installers() -> dict[str, ast.AST]:
     — rather than by a written-out list, because a list is the thing that goes
     stale the day somebody adds a third path.
     """
-    tree = ast.parse(_API.read_text())
+    tree = ast.parse((_API.read_text() + "\n\n" + _SYNC.read_text()))
     found = {}
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -140,7 +145,12 @@ def _installers() -> dict[str, ast.AST]:
         for call in ast.walk(node):
             if not isinstance(call, ast.Call):
                 continue
-            if getattr(call.func, "id", None) != "_stream_file_to_device":
+            # Both spellings of the one transport: em_routes_fork aliases it
+            # as _stream_file_to_device, em_endpoint_sync calls em_shell
+            # directly. Matching only one is a net over nothing.
+            name = (getattr(call.func, "id", None)
+                    or getattr(call.func, "attr", None))
+            if name not in ("_stream_file_to_device", "stream_file"):
                 continue
             args = [ast.unparse(a) for a in call.args]
             if "k.dest" in args:
@@ -174,7 +184,8 @@ def test_every_install_path_restarts_the_endpoint():
     device's own stat all reporting the new file.
     """
     for name, node in _installers().items():
-        calls = {getattr(c.func, "id", None) for c in ast.walk(node)
+        calls = {(getattr(c.func, "id", None)
+                  or getattr(c.func, "attr", None)) for c in ast.walk(node)
                  if isinstance(c, ast.Call)}
         assert "_restart_after_install" in calls, (
             f"{name} installs a binary and never restarts the endpoint "
@@ -187,7 +198,7 @@ def test_the_restart_is_decided_in_one_place():
     disagrees is the automatic path nobody is watching. `decide` is called
     from the shared helper only.
     """
-    tree = ast.parse(_API.read_text())
+    tree = ast.parse((_API.read_text() + "\n\n" + _SYNC.read_text()))
     callers = set()
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

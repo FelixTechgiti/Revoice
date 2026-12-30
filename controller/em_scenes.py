@@ -12,11 +12,24 @@ Config keys (global or per-device, pushed live like any other config):
   ledScene        — "standard" | "airy" | "malevolent" | "pride" | "custom"
   ledListenColor  — "#RRGGBB", custom scene only
   ledThinkColor   — "#RRGGBB", custom scene only
+  ledFestive      — true: the idle ring is a slow, dim red/green chase
+                    (FESTIVE_ANIM) instead of dark
 
 resolve(config) returns everything em_controller's LED helpers need:
   listening   — ready-to-send list of 12 {id,r,g,b} dicts
   spin_frame  — fn(pos) -> list of 12 {id,r,g,b} dicts for spinner frame N
 """
+
+from typing import Any
+
+import em_turnclock
+
+# A scene is genuinely heterogeneous — colour tuples, a bool, a list of
+# tuples — so mypy infers `object` for a scene literal and then refuses every
+# read of it. Typing the values narrowly would mean a TypedDict per preset
+# shape, which is more structure than four presets and one custom branch are
+# worth.
+Scene = dict[str, Any]
 
 NUM_LEDS = 12
 
@@ -25,6 +38,21 @@ NUM_LEDS = 12
 # the two "nothing upstream" signals are the same colour; the device scales
 # brightness itself when it renders a pulse.
 LINK_ORANGE = (255, 40, 0)
+
+# Festive idle ring: alternating red/green, one step every 2 s, at ~20%
+# brightness. Dim and moving on purpose: solid red is the mute ring and
+# green the standard listening ring, so the idle look must read as
+# decoration, not as a state. ttlSec 0 = no dead-man: it is the resting ring,
+# and the device's own link, mute and volume displays still paint over it.
+FESTIVE_RED   = (48, 0, 0)
+FESTIVE_GREEN = (0, 48, 0)
+FESTIVE_COLORS = [FESTIVE_RED, FESTIVE_GREEN] * 6
+FESTIVE_ANIM = {
+    "pattern":  "rotate",
+    "colors":   [list(c) for c in FESTIVE_COLORS],
+    "periodMs": 2000,
+    "ttlSec":   0,
+}
 
 
 def _solid(r: int, g: int, b: int) -> list:
@@ -45,7 +73,7 @@ _RAINBOW = [_hsv(i * 360 / NUM_LEDS, 1.0, 0.75) for i in range(NUM_LEDS)]
 # Each preset: listening palette (12 triples), spinner head/trail colours,
 # and rotate=True to spin the listening palette itself instead of a
 # head+trail dot (pride's rotating rainbow).
-_PRESETS = {
+_PRESETS: dict[str, Scene] = {
     "standard": {
         "listening":  _solid(0, 180, 0),
         "spin_head":  (0, 200, 0),
@@ -97,7 +125,7 @@ METER_TTL_PAD = 20
 # Dead-man TTL for the thinking spinner. It must outlast everything the
 # spinner spans — HA's think time AND the TTS fetch — because the ring is
 # showing "working on it" for the whole of both. That makes it coupled to
-# _fetch_tts_audio's timeout (60s, x2 attempts): a shorter TTL would clear
+# em_tts_audio.fetch's timeout (60s, x2 attempts): a shorter TTL would clear
 # the ring part-way through exactly the long responses that need it most,
 # which is the same class of bug as the playback estimate this release
 # replaces. Keep these two in step if either moves.
@@ -147,6 +175,14 @@ def _meter_curve(config: dict) -> dict:
     return out
 
 
+def _idle_look(config: dict) -> dict:
+    """The resting ring: idle_anim None = dark (the default); idle_leds is
+    the static frame for firmware without led_anim."""
+    on = config.get("ledFestive") is True
+    return {"idle_anim": dict(FESTIVE_ANIM) if on else None,
+            "idle_leds": _leds(FESTIVE_COLORS) if on else None}
+
+
 def resolve(config: dict) -> dict:
     """
     Turn a device config dict into a render-ready scene. Unknown scene
@@ -156,7 +192,7 @@ def resolve(config: dict) -> dict:
     if name == "custom":
         listen = _hex_to_rgb(config.get("ledListenColor"), (0, 180, 0))
         think  = _hex_to_rgb(config.get("ledThinkColor"), (0, 200, 0))
-        preset = {
+        preset: Scene = {  # see Scene: untyped, every read below is `object`
             "listening":  _solid(*listen),
             "spin_head":  think,
             "spin_trail": tuple(c // 3 for c in think),
@@ -189,8 +225,8 @@ def resolve(config: dict) -> dict:
     # TTLs are bounded by what each phase can legitimately take, not by a
     # single generous constant. The old flat 180s meant a controller that
     # died mid-turn left the ring animating for three minutes, which reads
-    # as broken long before it self-clears. Ceilings used: the mic stream's
-    # 20s hard cap for listening, and observed worst-case HA think time of
+    # as broken long before it self-clears. Ceilings used: the longest wait
+    # and mic stream for listening (LISTENING_TTL), and observed worst-case HA think time of
     # 14.7s (2026-07-25, n=57) for the spinner — each with ~2-3x headroom.
     # meter is the exception: response length is unbounded, so its TTL is
     # set per playback from the actual audio duration (see METER_TTL_PAD).
@@ -255,7 +291,7 @@ def resolve(config: dict) -> dict:
         "pattern":   "solid",
         "colors":    [list(c) for c in preset["listening"]],
         "listening": True,
-        "ttlSec":    30,
+        "ttlSec":    em_turnclock.LISTENING_TTL,
     }
     # Playback: the ring throbs with the live speaker level (device-side
     # RMS at the ALSA write). Solid scenes throb the spinner head colour;
@@ -280,6 +316,7 @@ def resolve(config: dict) -> dict:
 
     return {
         "name":           name,
+        **_idle_look(config or {}),
         "listening":      listening_leds,
         "spin_frame":     spin_frame,
         "listening_anim": listening_anim,
@@ -340,29 +377,19 @@ def resolve(config: dict) -> dict:
             "pattern": "pulse", "colors": [list(LINK_ORANGE)],
             "periodMs": 500, "ttlSec": 1,
         },
-        # A slow rotation while an update transfers — "this is working, wait."
-        #
-        # From the room, an update in progress and a device that has died
-        # again are the same dark ring, and on 2026-09-10 somebody spent an
-        # afternoon unable to tell them apart. This is the difference.
-        #
-        # **Slow deliberately.** The spinner runs at 80ms because it covers a
-        # think time measured in seconds and has to read as activity; a
-        # transfer takes a minute or more, and a fast rotation over that long
-        # reads as agitation rather than progress. 220ms is a bit over two
-        # seconds a revolution, which reads as patient.
-        #
-        # In the scene's own colours, unlike no_ha_anim above: an update is
-        # not a fault, so borrowing the orange that means "the link upstream
-        # is down" would say the wrong thing in the one place a user is
-        # already anxious.
-        #
-        # **It cannot survive the restart, and nothing here pretends it can.**
-        # The firmware rendering this ticker is the firmware being replaced,
-        # so at `kill $PPID` the ring freezes on its last frame until the new
-        # binary paints something. A frozen ring is still better than a dark
-        # one — it says "mid-update" rather than "off" — but it is not an
-        # animation and the notes must not promise one.
+        # A brief solid hold — "done, nothing to say." Ends a turn HA answered
+        # with an empty reply ("never mind"), which went from thinking to dark
+        # and read as cut off. Scene colour, like the other turn-end cues
+        # (Wil, 2026-10-24); a fixed green clashed with every other scene.
+        "done_anim":      {
+            "pattern": "solid", "colors": outcome_colors,
+            "ttlSec": 1,
+        },
+        # The ring turns while an OTA runs (#38). em_ota reads it by this
+        # name; it was built above and not returned, so _leds_updating found
+        # nothing and the ring stayed dark for the whole transfer — which is
+        # the exact ambiguity this scene exists to remove, since a dark ring
+        # is also what a device that has died again looks like.
         "update_anim":    update_anim,
     }
 

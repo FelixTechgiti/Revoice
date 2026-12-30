@@ -1,106 +1,76 @@
 package outchain
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
-// Ported from upstream's own activation test (#243). The API differs — this
-// chain works in float64 and crossfades parameter changes — so the assertions
-// are rewritten; the three properties they pin are upstream's.
-
-func loud(n int) []float64 {
-	x := make([]float64, n)
-	for i := range x {
-		x[i] = float64((i%97)*300 - 14000)
+func loud(n int) []byte {
+	m := make([]int16, n)
+	for i := range m {
+		m[i] = int16((i%97)*300 - 14000)
 	}
-	return x
-}
-
-func equalF(a, b []float64) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	return stereo(m)
 }
 
 // Inactive is the state every device starts in and stays in under a
-// controller that still shapes the audio. It must not touch a single sample.
-func TestInactiveIsExactPassthrough(t *testing.T) {
+// controller that still processes. It must not touch a single byte.
+func TestInactiveIsBitExactPassthrough(t *testing.T) {
 	c := New(48000)
-	if c.Active() {
-		t.Fatal("a new chain must start inactive — the controller may still be shaping")
-	}
 	p := DefaultParams()
 	p.Bands[0] = 12
 	c.SetParams(p)
-
 	in := loud(2048)
-	want := append([]float64(nil), in...)
-	out := c.Process(in)
-	if !equalF(out, want) {
+	buf := append([]byte(nil), in...)
+	c.Process(buf)
+	if !bytes.Equal(buf, in) {
 		t.Fatal("an inactive chain changed the audio")
+	}
+	if !c.Idle() {
+		t.Fatal("an inactive chain must report idle so silence is skipped")
+	}
+}
+
+// After audio stops, the chain processes silence only until its tails have
+// decayed, then goes idle — otherwise it runs flat out on an idle speaker.
+func TestGoesIdleAfterTailsDecay(t *testing.T) {
+	c := New(48000)
+	c.SetActive(true)
+	p := DefaultParams()
+	p.Bands = [NumBands]float64{12, 12, 12, 12, 12, 12, 12, 12}
+	c.SetParams(p)
+	c.Process(loud(2048))
+	if c.Idle() {
+		t.Fatal("idle straight after audio")
+	}
+	periods := 0
+	for !c.Idle() {
+		if periods++; periods > 200 {
+			t.Fatal("never went idle on silence")
+		}
+		c.Process(make([]byte, 2048*4))
+	}
+	t.Logf("idle after %d silent periods", periods)
+
+	// And an idle chain wakes on the next audio.
+	c.Process(loud(2048))
+	if c.Idle() {
+		t.Fatal("stayed idle through audio")
 	}
 }
 
 // Handing the chain over mid-stream must start clean: state learnt while
-// inactive would be state for audio this chain never shaped.
-func TestActivationStartsFromCleanState(t *testing.T) {
-	p := DefaultParams()
-	p.Bands = boostBands(6)
-
-	a := NewChain(48000, p)
+// inactive would be state for audio the chain never processed.
+func TestActivationResetsState(t *testing.T) {
+	a := New(48000)
 	a.SetActive(true)
-
-	b := NewChain(48000, p)
+	b := New(48000)
 	b.Process(loud(2048)) // inactive: must learn nothing
 	b.SetActive(true)
-
-	x, y := a.Process(loud(2048)), b.Process(loud(2048))
-	if !equalF(x, y) {
+	x, y := loud(2048), loud(2048)
+	a.Process(x)
+	b.Process(y)
+	if !bytes.Equal(x, y) {
 		t.Fatal("activation carried state from an inactive period")
-	}
-}
-
-// And the gate is reversible: a controller that takes the chain back leaves
-// the device passing audio through untouched again.
-func TestDeactivationGoesBackToPassthrough(t *testing.T) {
-	p := DefaultParams()
-	p.Bands = boostBands(6)
-	c := NewChain(48000, p)
-	c.SetActive(true)
-	if shaped := c.Process(loud(2048)); equalF(shaped, loud(2048)) {
-		t.Fatal("precondition: an active chain with a +6dB curve must change the audio")
-	}
-	c.SetActive(false)
-
-	in := loud(2048)
-	want := append([]float64(nil), in...)
-	if !equalF(c.Process(in), want) {
-		t.Fatal("a deactivated chain is still shaping")
-	}
-}
-
-// TakeStats reports the WORK done and clears its watermark, so a quiet
-// reporting window reads as quiet rather than inheriting the last loud one.
-func TestTakeStatsReportsAndClears(t *testing.T) {
-	p := DefaultParams()
-	p.Bands = boostBands(12)
-	c := NewChain(48000, p)
-	c.SetActive(true)
-	for i := 0; i < 20; i++ {
-		c.Process(loud(1024))
-	}
-	st := c.TakeStats()
-	if st.LimiterReductionDB <= 0 {
-		t.Fatalf("a +12dB curve into the limiter must reduce: %+v", st)
-	}
-	if st.Clipped != 0 {
-		t.Errorf("the limiter is enabled, so nothing may reach the final clip: %d", st.Clipped)
-	}
-	if again := c.TakeStats(); again.LimiterReductionDB != 0 {
-		t.Errorf("the watermark must clear, got %v", again.LimiterReductionDB)
 	}
 }

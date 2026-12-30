@@ -68,7 +68,7 @@ def read_provenance(db_path: str | None = None) -> dict:
     try:
         raw = provenance_path(db_path).read_text(encoding="utf-8")
         data = json.loads(raw)
-    except Exception:
+    except Exception:  # noqa: BLE001  absent, unreadable or not JSON all mean the same thing: no provenance recorded
         return {}
     return data if isinstance(data, dict) else {}
 

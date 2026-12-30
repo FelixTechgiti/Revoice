@@ -88,14 +88,24 @@ check("the offer is shown only on the emOS flow", () => {
   );
 });
 
-check("switching flows clears the intent to migrate", () => {
-  const i = code.indexOf("function chooseFlow(");
-  assert.ok(i > 0, "chooseFlow is gone");
-  const body = code.slice(i, code.indexOf("\n  }", i));
+check("the intent to migrate cannot cross a flow switch", () => {
+  // It used to cross, and chooseFlow() cleared it on the way. Since the
+  // 2026-12-29 sync the flow is read ONCE at mount from the URL, so choosing
+  // the other one is a page load and every piece of state — `migrating`
+  // included — is new. That is the same invariant, guaranteed by structure
+  // rather than by remembering to clear a field, so what is pinned here is
+  // the structure: a setter for `flow` would bring the old hazard back with
+  // nothing to notice it.
   assert.ok(
-    body.includes("setMigrating(false)"),
-    "a migration intent expressed in the emOS flow survives a switch to the " +
-      "FireOS flow, where it would let a stale click past the refusal"
+    /const \[flow\] = useState\(_wizardFlow\)/.test(code),
+    "the flow is settable again — an intent expressed in the emOS flow " +
+      "could now survive a switch to the FireOS flow, where it would let a " +
+      "stale click past the refusal. Clear it on the switch, as chooseFlow() " +
+      "did."
+  );
+  assert.ok(
+    !/setFlow\s*\(/.test(code),
+    "something calls setFlow() — see above"
   );
 });
 

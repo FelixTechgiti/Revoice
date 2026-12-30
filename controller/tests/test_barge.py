@@ -16,7 +16,6 @@ handles it (#417).
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-import pytest
 
 import em_barge
 
@@ -41,7 +40,7 @@ def test_one_loud_frame_during_playback_does_not_fire():
     The whole bug. An isolated transient in the assistant's own narration
     scored 0.091 and 0.184 against a 0.05 bar and cancelled the response.
     """
-    assert playback(0.9, prev=0.0).fired is False
+    assert playback(WAKE - 0.01, prev=0.0).fired is False
     assert playback(0.184, prev=0.02, barge=0.05).fired is False
 
 
@@ -66,7 +65,50 @@ def test_the_first_frame_of_a_run_cannot_fire():
     stream discontinuity. A carried-over score would let one frame of a new
     turn fire on evidence from the previous one.
     """
-    assert playback(0.99, prev=0.0).fired is False
+    assert playback(WAKE - 0.01, prev=0.0).fired is False
+
+
+def test_one_frame_at_the_wake_threshold_fires_during_playback():
+    """
+    Under the echo a real wake word often holds the bar for one frame only:
+    2026-11-18, C95 at 3m, 4 of 9 misses peaked 0.53-0.73 on a single frame.
+    The reply's own voice never got near it (20 min: one frame at 0.302).
+    """
+    for s in (WAKE, 0.53, 0.73):
+        d = playback(s, prev=0.0)
+        assert d.fired is True
+        assert "wake bar" in d.note
+    assert playback(0.302, prev=0.0).fired is False
+
+
+def test_a_wake_threshold_at_or_under_the_barge_bar_keeps_the_pair_rule():
+    """
+    Office Dot, 2026-11-20: owwThreshold 0.25 = bargeInThreshold, so one frame
+    at that bar was enough to cut a reply with nobody talking (0.317). With the
+    wake bar no higher than the barge bar there is no one-frame rule: two in a
+    row at the barge bar, whatever the score of one frame.
+    """
+    def at(wake, score, prev=0.0):
+        return em_barge.decide(score=score, prev_score=prev, in_playback=True,
+                               barge_threshold=0.25, wake_threshold=wake)
+    for wake in (0.25, 0.20):
+        for s in (0.25, 0.317, 0.49, 0.55, 0.9):
+            assert at(wake, s).fired is False
+        assert at(wake, 0.317, prev=0.26).fired is True
+    # Wake under the barge bar: the pair is at the barge bar, not the wake bar.
+    assert at(0.20, 0.219, prev=0.22).fired is False
+    # Idle (thinking) keeps the configured wake threshold.
+    assert em_barge.decide(score=0.26, prev_score=0.0, in_playback=False,
+                           barge_threshold=0.25, wake_threshold=0.25).fired is True
+
+
+def test_one_frame_still_fires_while_the_wake_bar_is_above_the_barge_bar():
+    """Any wake threshold above the barge bar keeps the one-frame rule, 0.5 or not."""
+    d = em_barge.decide(score=0.40, prev_score=0.0, in_playback=True,
+                        barge_threshold=0.25, wake_threshold=0.40)
+    assert d.fired is True and "wake bar" in d.note
+    assert em_barge.decide(score=0.39, prev_score=0.0, in_playback=True,
+                           barge_threshold=0.25, wake_threshold=0.40).fired is False
 
 
 def test_a_genuine_barge_still_fires_at_realistic_scores():
@@ -116,7 +158,7 @@ def test_a_person_repeating_themselves_is_still_caught():
 
 def test_a_decision_that_did_not_fire_carries_no_reason():
     """So a caller cannot log a justification for something that never fired."""
-    assert playback(0.9, prev=0.0).note == ""
+    assert playback(0.4, prev=0.0).note == ""
     assert thinking(0.0).note == ""
 
 
@@ -169,7 +211,7 @@ def test_a_missing_pipeline_outranks_a_claim_the_caller_should_never_have_taken(
 def test_the_recorded_label_reads_as_a_barge_and_not_a_wake_word():
     """
     Readers key on the trigger's "wakeword" PREFIX: `wake_word_phrase` sent to
-    HA, and `_persist_turn`'s on-device shadow block, both test
+    HA, and `em_turn_record.persist_turn`'s on-device shadow block, both test
     `startswith("wakeword")`, and the wake statistics in the Activity tab are
     read the same way. A borrowed prefix would file a barge inside the
     wake-word numbers and name a wake word this turn never sent to HA —

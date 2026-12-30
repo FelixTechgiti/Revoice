@@ -23,7 +23,7 @@ CC=${CC:-clang}
 TARGET=(--target=armv7-unknown-linux-gnueabi -fuse-ld=lld)
 if [[ "$CC" != clang* ]]; then TARGET=(); fi
 COMMON=(-Os -march=armv7-a -nostdlib -fno-stack-protector -fno-builtin
-        -Wl,--hash-style=sysv)
+        "-Wl,--hash-style=sysv")
 
 "$CC" "${TARGET[@]}" "${COMMON[@]}" -static -o dnsprobe  dnsprobe.c
 "$CC" "${TARGET[@]}" "${COMMON[@]}" -static -o fakeproxy fakeproxy.c

@@ -32,13 +32,16 @@ shipped source in the established style (see test_update_interval.py).
 """
 
 import re
+import apisrc
 from pathlib import Path
+
+import _sources
 
 CONTROLLER = Path(__file__).resolve().parents[1]
 
 
 def _src() -> str:
-    return (CONTROLLER / "em_api.py").read_text()
+    return apisrc.source()
 
 
 def test_the_app_raises_the_transport_limit_above_a_firmware():
@@ -83,9 +86,7 @@ def test_the_handler_does_not_swallow_aiohttp_http_exceptions():
     internal error. The middleware re-raises HTTPException deliberately; the
     handler has to as well, and BEFORE the general clause.
     """
-    src = _src()
-    start = src.index("async def _post_upload_binary")
-    body = src[start:start + 4000]
+    body = _sources.def_source("_post_upload_binary")
 
     assert "except web.HTTPException" in body, (
         "the upload handler must re-raise aiohttp's own HTTP exceptions "

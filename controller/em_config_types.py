@@ -27,6 +27,7 @@ say which it is.
 
 from __future__ import annotations
 
+import logging
 import math
 
 INT = "an integer"
@@ -46,7 +47,13 @@ KINDS: dict[str, str] = {
     "vadSilenceMs": INT,
     "owwThreshold": FLOAT,
     "owwModel": STR,
+    "owwModel2": STR,
+    "owwThreshold2": FLOAT,
     "owwOnDevice": STR,
+    "owwMinFrames": INT,
+    "sshEnabled": BOOL,
+    "wakeClipUpload": BOOL,
+    "sshAuthorizedKeys": STR,
     "bargeInEnabled": BOOL,
     "bargeInThreshold": FLOAT,
     "duckDb": FLOAT,
@@ -67,6 +74,7 @@ KINDS: dict[str, str] = {
     "wakeSoundLevel": STR,
     "volumeButtonSound": BOOL,
     "remoteVolumeArc": BOOL,
+    "ledFestive": BOOL,
     "eqBands": FLOAT_LIST,
     "eqLoudness": BOOL,
     "bassGuardEnabled": BOOL,
@@ -77,8 +85,8 @@ KINDS: dict[str, str] = {
     # The eighth output-chain key, device-only: the controller is never told
     # the plug position, so its own chain cannot honour it (#231).
     "bassGuardJackBypass": BOOL,
-    # The endpoints the device runs itself.
-    "sendspinEnabled": BOOL,
+    # The endpoints the device runs itself. sendspinEnabled is typed above,
+    # beside sendspinUnpaired.
     "spotifyEnabled": BOOL,
     "spotifyName": STR,
     "spotifyVolumeControl": BOOL,
@@ -90,6 +98,7 @@ KINDS: dict[str, str] = {
     "buttonSingleTapEvent": BOOL,
     "buttonMultiTapMs": INT,
     "wakeArbitrationMs": INT,
+    "followUpTimeoutS": INT,
     "streamReply": BOOL,
     "owwSpeexNs": BOOL,
     "nsAsr": BOOL,
@@ -97,6 +106,7 @@ KINDS: dict[str, str] = {
     "audioHoldoffMs": INT,
     "wakeClipCapture": BOOL,
     "wakeClipMinScore": FLOAT,
+    "wakeClipKeep": INT,
 }
 
 
@@ -149,3 +159,21 @@ def drop_invalid(config: dict) -> tuple[dict, list[str]]:
     if not bad:
         return config, []
     return {k: v for k, v in config.items() if k not in bad}, bad
+
+
+log = logging.getLogger("revoice.api")
+
+
+def well_typed(device_id: str, config: dict) -> dict:
+    """
+    `config` without stored values of the wrong type, for a push to a device.
+
+    One mistyped field fails the device's whole decode, and the conversions in
+    em_device_config.apply_live_config raise on it; a dropped key reads as absent at
+    both ends. Every full-config push goes through here.
+    """
+    config, bad = drop_invalid(config)
+    if bad:
+        log.warning(f"[api] {device_id}: stored config has values of the wrong "
+                    f"type, not sent: {', '.join(bad)}")
+    return config

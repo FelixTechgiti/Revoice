@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/wilbowes/EchoMuse/internal/aec"
+	"github.com/wilbowes/EchoMuse/pkg/board"
 )
 
 // The device went deaf on any data-plane drop the CONTROL plane survived.
@@ -20,7 +21,7 @@ import (
 
 func newTestClient(t *testing.T) *DataClient {
 	t.Helper()
-	return NewDataClient("resume-test", newFanoutMic(), nil, aec.New())
+	return NewDataClient("resume-test", newFanoutMic(), nil, aec.New(board.BiscuitMics().NumMics()))
 }
 
 func micIntent(d *DataClient) (want, active bool) {
@@ -126,5 +127,47 @@ func TestATurnThatEndsItselfIsNotRestoredAndHandsBack(t *testing.T) {
 	case <-handedBack:
 	case <-time.After(time.Second):
 		t.Fatal("nothing was told the turn ended, so nothing hands back")
+	}
+}
+
+// A turn stream belongs to the controller that started it. After the control
+// link drops (or a private mic_stop finds the data plane down), the next
+// connection must restore the wake stream, never the turn: a restored turn
+// stream had no controller left to stop it and no length limit once speech
+// started (persona review 2026-12-19).
+func TestADroppedTurnIsNotRestoredAsATurn(t *testing.T) {
+	d := newTestClient(t)
+	d.StartMic(true) // a button turn, data plane down
+	d.DropTurnIntent()
+
+	d.micMu.Lock()
+	want, lock := d.micWanted, d.micWantedLock
+	d.micMu.Unlock()
+	if lock {
+		t.Fatal("the turn's lockMic survived the drop and would be restored")
+	}
+	if !want {
+		t.Fatal("dropping the turn must keep the standing wake-stream intent")
+	}
+}
+
+// The running stream's mode, not the latest intent, decides whether a turn
+// stream is running. A bare mic_start landing on a locked turn stream used to
+// overwrite the flag that TurnStreamActive read, so the private mic_stop
+// could no longer stop that stream.
+func TestABareMicStartDoesNotHideARunningTurnStream(t *testing.T) {
+	d := newTestClient(t)
+	d.micMu.Lock()
+	d.micActive, d.micActiveLock = true, true // a locked turn stream is running
+	d.micWanted, d.micWantedLock = true, true
+	d.micMu.Unlock()
+
+	d.StartMic(false) // "already active — ignoring"
+
+	if !d.TurnStreamActive() {
+		t.Fatal("a running locked stream must still read as a turn stream")
+	}
+	if !d.advertsYieldToTurn() {
+		t.Fatal("adverts must keep yielding to the running turn")
 	}
 }

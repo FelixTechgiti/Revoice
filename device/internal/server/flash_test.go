@@ -11,11 +11,15 @@ import (
 type recordingRing struct {
 	mu     sync.Mutex
 	frames [][]led.Led
+	before func(led.Led) // called with LED 0 before a frame lands
 }
 
 func (r *recordingRing) Init() error              { return nil }
 func (r *recordingRing) GetNumLEDs() (int, error) { return 12, nil }
 func (r *recordingRing) SetLEDs(l ...led.Led) error {
+	if r.before != nil {
+		r.before(l[0])
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.frames = append(r.frames, append([]led.Led(nil), l...))
@@ -29,9 +33,8 @@ func (r *recordingRing) last() led.Led {
 
 func testServer(ring *recordingRing) *Server {
 	s := &Server{ledController: ring}
-	get := func() led.Controller { return ring }
-	s.volume = newVolumeController(get)
-	s.mute = newMuteController(get, nil)
+	s.volume = newVolumeController(s.gatedLED)
+	s.mute = newMuteController(s.gatedLED, nil)
 	return s
 }
 
@@ -66,19 +69,14 @@ func TestFlashHoldsTheRingThenHandsItBack(t *testing.T) {
 	}
 }
 
-// Upstream's version of this test expects the ring to come back RED, because
-// upstream's mute ring is the mute indicator. On this fork it is not — the
-// action button's own GPIO LED is, and always was, in parallel — so the ring
-// belongs to whoever asked for it, muted or not. See suppressPaint.
-func TestFlashOnAMutedDeviceReturnsToTheStoredFrame(t *testing.T) {
+func TestFlashOnAMutedConnectedDeviceReturnsToRed(t *testing.T) {
 	ring := &recordingRing{}
 	s := testServer(ring)
 	s.mute.muted = true
-	s.SetLEDs(frame(60, 10, 0), nil)
 
 	s.Flash(200, 200, 200, 20*time.Millisecond)
 	time.Sleep(60 * time.Millisecond)
-	if got := ring.last(); got.R != 60 || got.G != 10 {
-		t.Fatalf("a muted device must get its own ring back, not red: %+v", got)
+	if got := ring.last(); got.R != 180 || got.G != 0 {
+		t.Fatalf("muted device did not return to the red ring: %+v", got)
 	}
 }

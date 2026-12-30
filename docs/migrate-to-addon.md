@@ -87,19 +87,10 @@ Optionsbildschirm, und du trägst diese Werte von Hand neu ein:
 
 | `.env` | Add-on-Option |
 |---|---|
-| `SERVER_IP` | **Controller LAN IP address** |
-| `SERVER_HOST` | **Bind address** |
-| `MDNS_NAME` | **mDNS service name** |
-| `OWW_MODEL` | **Wake word model** |
-| `OWW_THRESHOLD` | **Wake word sensitivity** |
-| `DEVICE_APPROVAL` | **Device approval policy** |
-| `REQUIRE_DEVICE_TLS` | **Require encrypted device connections** |
-| `ESPHOME_PROJECT_VERSION` | **ESPHome project version** |
-| `EM_ESPHOME_PORT_BASE` | **ESPHome satellite base port** |
-| `DEBUG` | **Debug logging** |
-| `LOG_LEVELS` | **Per-area log levels** |
-| `EM_EXTRA_CA_CERT` | **Private CA certificate** |
-| `EM_TTS_WAIT_TIMEOUT` | **Reply wait (seconds)** |
+| `echomuse.db` | Your Echoes, settings, users and history |
+| `tls/` | The certificate your Echoes trust |
+| `oww_models/` | Wake words you added, if any |
+| `recordings/` | Saved recordings, if you turned them on |
 
 Vier haben keine Option, teils absichtlich, teils nicht:
 
@@ -168,10 +159,9 @@ das sieht es das Host-Dateisystem nicht.
 Finde das Verzeichnis. Der Pfad hat sich geändert, als Home Assistant Add-ons
 in Apps umbenannt hat, prüfe also beide:
 
-```bash
-ls -d /mnt/data/supervisor/apps/data/*controller 2>/dev/null || \
-ls -d /mnt/data/supervisor/addons/data/*controller 2>/dev/null
-```
+> [!WARNING]
+> This folder holds the keys to your Echoes, and perhaps recordings of people in
+> your home. Other apps can read `share`, so you'll delete the copy at the end.
 
 Der Ordnername ist ein Hash gefolgt von `_controller` — der Hash leitet sich
 aus der Repository-URL ab und unterscheidet sich zwischen Installationen, nimm
@@ -219,7 +209,7 @@ hat. Halt an, prüfe Schritt 3 und versuche es erneut — ihn hier freizugeben
 würde einen zweiten Eintrag für dieselbe Hardware mit frischen Einstellungen
 anlegen.
 
----
+### 5. Enter your settings and start the app
 
 ## Deine Geräte finden den neuen Controller von allein
 
@@ -275,7 +265,7 @@ Lesezugriff ist hier bedeutsam: Aufnahmen und Transkripte sind
 Administratoren vorbehalten, und das Dashboard bietet zu jedem Gerät eine
 Root-Shell an.
 
----
+   Your devices and automations in Home Assistant are the same ones as before.
 
 ## Wenn du zurück möchtest
 
@@ -289,7 +279,10 @@ Original nicht. Zurückzugehen heißt, zu deinen Daten zurückzugehen, wie sie
 waren, und alles zu verlieren, was dazwischen passiert ist. Entscheide dich
 innerhalb eines Tages, nicht eines Monats.
 
----
+**If an Echo is online but says Waiting for HA,** check that the old controller
+is stopped, then restart Home Assistant. Don't delete the Echo's entry in Home
+Assistant, because your automations use it. If it still waits after a few
+minutes, [ask for help](#wenn-du-feststeckst).
 
 ## Fallstricke, an einer Stelle
 
