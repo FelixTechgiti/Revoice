@@ -100,8 +100,19 @@ def version_key(text):
             return None
         stage, ea = 0, int(rest[0][3:])
         rest = rest[1:]
+    # `-fx.N` is a fork release of that number and sits above its plain GA.
+    # Dropped until 2026-12-30, which made emos-v0.10.0-fx.1 compare EQUAL to
+    # upstream's emos-v0.10 — and both are in this tree, because the weekly
+    # sync brings upstream's tags in. emos-release.yml's tag guard enumerates
+    # `ea|fx` precisely because this parser decides the order.
+    fx = 0
+    if rest and rest[0].startswith("fx."):
+        if not rest[0][3:].isdigit():
+            return None
+        fx = int(rest[0][3:])
+        rest = rest[1:]
     commits = int(rest[0]) if rest and rest[0].isdigit() else 0
-    return (*nums, stage, ea, commits)
+    return (*nums, stage, ea, fx, commits)
 
 
 def is_ea(version) -> bool:
