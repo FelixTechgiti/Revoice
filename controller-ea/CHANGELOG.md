@@ -1,5 +1,46 @@
 # Changelog
 
+## 2.85.1-fx.1
+
+### Zwei Knöpfe, die nichts taten
+
+**Der emOS-Update-Knopf reagierte auf Klicks nicht mehr**, sobald der
+Browser vorher einen Fehlerdialog dieser Seite angezeigt hatte. Browser
+bieten nach einem Dialog an, weitere zu unterdrücken — und ein
+unterdrückter Sicherheitsdialog gilt als „Abbrechen". Der Knopf fragte
+damit nach, bekam ohne Zutun ein Nein und tat nichts, ohne das zu sagen.
+
+Nachgefragt wird jetzt in der Seite selbst. Das kann kein Browser
+abschalten, es gilt für jede Rückfrage der Oberfläche (Update, Rückrollen,
+Löschen), und Fehler erscheinen ebenfalls in der Seite statt als
+Browserdialog — sonst hätte der nächste Fehler dieselbe Falle wieder
+geladen.
+
+**Die Update-Suche meldete „Release check failed" ohne Grund.** Zwei
+Ursachen übereinander:
+
+- Antwortete etwas vor dem Controller — ein Gateway, eine Zeitüberschreitung
+  —, dann war die Antwort kein JSON, und die Oberfläche hatte nichts, was
+  sie hätte anzeigen können. Jetzt steht dort, was tatsächlich geantwortet
+  hat.
+- Lehnt GitHub ab, weil das Stundenkontingent aufgebraucht ist, hieß es
+  „konnte GitHub nicht erreichen". Das schickt zum eigenen Router.
+  Jetzt steht dort, dass GitHub drosselt und wann die nächste Prüfung
+  laufen kann.
+
+**Und der Controller hielt sich selbst in der Drossel.** Der Zeitstempel
+der letzten Prüfung wurde nur bei Erfolg geschrieben. Eine Reihe
+Ablehnungen fror ihn also ein, der Zwischenspeicher galt dauerhaft als
+veraltet, und ein offenes Dashboard löste bei jeder Statusabfrage eine neue
+GitHub-Anfrage aus — gedrosselt zu sein erzeugte genau die Anfragen, die
+die Drosselung aufrechthielten. Gemessen an einer laufenden Installation:
+stundenlang alle zwei Minuten. Jetzt zählt auch ein gescheiterter Versuch,
+und nach einem Fehlschlag wird das volle Intervall gewartet.
+
+Wer das Kontingent dauerhaft ausschöpft, kann es mit
+`EM_GITHUB_TOKEN` auf 5000 Anfragen pro Stunde anheben; ein Token ohne
+jede Berechtigung genügt dafür.
+
 ## 2.85.0-fx.1
 
 ### Den Alarmton auf dem Echo selbst anhören
