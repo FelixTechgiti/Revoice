@@ -323,9 +323,33 @@ Any device/controller pairing can occur in the field (`tests/test_capabilities.p
 Three independent tag namespaces, each `git tag -a --cleanup=verbatim` (the
 default strip deletes `#` heading lines from the notes):
 
-- **Device** `v*` → `release.yml` → Release with a `server` asset; OTA compares the embedded tag to `firmware_ver` — don't change the scheme. EA is `vX.Y.Z-ea.N`, a prerelease that GA controllers skip by flag and name. Updates compare by version, never string (`version.firmware_update`).
-- **emOS** `emos-v*` → `emos-release.yml` → `init` (aarch64) as its own asset, which must keep that name (`em_releases.fetch_emos`), and `init32` (armv7a) in `emos-payload.zip`; both static. **Only an init is ever published** — an image would redistribute Amazon's kernel. The `emos-v*` prefix keeps it out of `fetch_firmware` and stamps `/etc/os-release`. EA is `emos-vX.Y-ea.N`.
-- **Controller** `controller-v*` → `controller-release.yml` → `ghcr.io/wilbowes/echomuse-controller` (amd64 + arm64). No GitHub Release: the annotation is the only copy of the notes. Newest by parsed version, never list order. The update notice is **advisory only** (`tests/test_deploy.py`).
+**Releases are numbered `YYYY.M.P` from `2027.1.0`** (Wil, 2026-12-29): the
+month it ships, then 0 for the release and 1, 2… for fixes to it; no leading
+zero; EA is `-ea.N` (never `b1`: controllers in the field cannot parse it).
+Controller, firmware and emOS share the scheme, and **a part takes the
+release's number only when that part changed**, so the three can differ. A
+month with nothing to ship is skipped, and UAT is never rushed to make one.
+The numbers are not tied to Home Assistant's. A breaking change goes on the
+first line of the notes, because the number no longer shows one. **Once
+a part ships a 2027 number, never cut a lower one for it**: no Echo or
+controller on the new number would be offered it. The forge keeps
+its own numbers. The workflows refuse a misshapen tag
+(`tests/test_release_tags.py`).
+
+**That is upstream's scheme, and this fork has not adopted it** (2026-12-30).
+Fork tags carry `-fx.N` and are on 2.x — `controller-v2.80.0-fx.1`,
+`v2.71.0-fx.1`. The suffix is what keeps a fork tag from ever colliding with
+an upstream one, and it is the reason this tree's tag guards pin the
+CHARACTER CLASS of the suffix rather than enumerating it: upstream's
+enumeration has refused a fork tag twice, once with the tag already created
+and nothing published for it (`release.yml`, 2026-10-12). The guards accept a
+year major already, because they never named the major. Moving to `YYYY.M.P`
+here is a decision nobody has taken; until somebody does, read every
+`YYYY.M.P` above as `X.Y.Z-fx.N`.
+
+- **Device** `v*` → `release.yml` → Release with a `server` asset; OTA compares the embedded tag to `firmware_ver` — don't change the scheme. EA is `vYYYY.M.P-ea.N`, a prerelease that GA controllers skip by flag and name. Updates compare by version, never string (`version.firmware_update`).
+- **emOS** `emos-v*` → `emos-release.yml` → `init` (aarch64) as its own asset, which must keep that name (`em_releases.fetch_emos`), and `init32` (armv7a) in `emos-payload.zip`; both static. **Only an init is ever published** — an image would redistribute Amazon's kernel. The `emos-v*` prefix keeps it out of `fetch_firmware` and stamps `/etc/os-release`. EA is `emos-vYYYY.M.P-ea.N`.
+- **Controller** `controller-v*` → `controller-release.yml` → `ghcr.io/<owner>/revoice-controller` (amd64 + arm64; `felixtechgiti` for this fork — the owner is lowercased in one job output, see #417). No GitHub Release: the annotation is the only copy of the notes. Newest by parsed version, never list order. The update notice is **advisory only** (`tests/test_deploy.py`).
 
 **A fault that got past our checks gets a test at the level that should have
 caught it**, in the same release, shown to fail without the fix. A save is
@@ -343,7 +367,7 @@ on FireOS 5, emOS 32-bit and emOS 64-bit; a point release gets targeted
 checks in its notes instead. Echoes are named by their last four characters in
 anything published.
 
-**A critical GA fix ships from `release/X.Y.Z` off the GA tag**, never as an EA
+**A critical GA fix ships from `release/YYYY.M.P` off the GA tag**, never as an EA
 (that would downgrade EA users): fix, pin and changelog only, the same fix on
 main as its own PR, bench-checked on the UAT rig before tagging; main's
 `controller/config.yaml` moves to it once the image exists.

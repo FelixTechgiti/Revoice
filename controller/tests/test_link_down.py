@@ -17,14 +17,15 @@ becomes a request that reports success and does nothing.
 em_controller and em_api are deliberately not importable here (see
 conftest), so these are shape guards on the shipped source.
 
-Seit dem Upstream-Sync vom 2026-12-29 heissen die Helfer `em_state.live` /
-`live_items` / `reachable_count` und liegen in em_state statt in em_api: die
-Routen sind auf 58 Module verteilt, und eine Registry, die jedes davon direkt
-lesen kann, braucht den Filter an der Registry. Die Regel ist unveraendert.
+Since the upstream sync of 2026-12-29 the helpers are `em_state.live` /
+`live_items` / `reachable_count`, in em_state rather than em_api: the routes
+are spread over 58 modules, and a registry every one of them can read
+directly needs the filter at the registry. The rule is unchanged.
 """
 
 import re
 import apisrc
+import _sources
 from pathlib import Path
 
 CONTROLLER = Path(__file__).resolve().parents[1]
@@ -130,11 +131,17 @@ def test_an_announcement_is_refused_while_the_link_is_down():
     holding the entity in RESPONDING. During a grace the frames are dropped
     by send_data's own budget and the closure still returned True — telling
     HA an announcement played to a device nobody could reach.
+
+    Found by NAME rather than read out of em_controller.py. The upstream sync
+    of 2026-12-30 moved the body into `em_playback.play_standalone` and left
+    the closure in em_controller delegating to it — against which a guard
+    that reads one file by name matches an empty body and passes. That is the
+    repo-wide rule (root CLAUDE.md: a source guard finds code through
+    `tests/_sources.py`, never by reading one file by name), and this guard
+    predated it.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
-    start = src.index("async def _standalone_play")
-    body  = _strip_py_comments(src[start:src.index("async def _send_volume_set", start)])
-    assert "_d.link_down" in body, \
+    body = _sources.code_only(_sources.def_source("play_standalone"))
+    assert "link_down" in body, \
         "the announce path must check the link before claiming success"
     assert "return False" in body, \
         "a refused announcement must report failure, not success"

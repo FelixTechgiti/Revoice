@@ -20,6 +20,7 @@ version.
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,17 @@ def _pattern(workflow: str) -> str:
     return found[0]
 
 
+def _accepts(workflow: str, tag: str) -> bool:
+    """Run the workflow's own pattern through grep, as the workflow does.
+
+    `re` and POSIX ERE are not the same language, and the thing being guarded
+    is what grep does with the tag, not what Python would. Taken from
+    upstream's `test_release_tags.py`, which this file replaced.
+    """
+    return subprocess.run(["grep", "-Eq", _pattern(workflow)],
+                          input=tag + "\n", text=True).returncode == 0
+
+
 # Real tags, as cut. The firmware ones come from this repository's own history;
 # the `-ea.N` forms are upstream's and must keep working, since the sync brings
 # upstream's releases in beside ours.
@@ -59,6 +71,20 @@ ACCEPTED = {
         "controller-v2.23.0-fx.1",
         "controller-v2.26.0",
         "controller-ea-v2.26.0-ea.3",
+    ],
+    # Added 2026-12-30. An enumeration listing only `-ea.N` had been sitting
+    # in this workflow since 2026-10-23 refusing every `-fx.N` below, and
+    # nothing said so, because the last emOS release predates it by a month.
+    # This is the one workflow whose suffix stays enumerated (the comment
+    # there says why: `em_emos_update.version_key` must order the tag), so
+    # what is pinned here is that the list holds BOTH spellings. Two
+    # components are upstream's older numbering and still get published.
+    "emos-release.yml": [
+        "emos-v0.10.0-fx.1",
+        "emos-v0.4.0-fx.1",
+        "emos-v0.12",
+        "emos-v0.12-ea.3",
+        "emos-v2027.1.0",
     ],
 }
 
@@ -86,6 +112,17 @@ REFUSED = {
         "controller-ea-v2.78",
         "",
     ],
+    "emos-release.yml": [
+        "emos-v0.10.0-fx.1; rm -rf /",
+        "emos-v0.10.0-fx.1$(id)",
+        "emos-v0.10.0-fx.1`id`",
+        "emos-v0.10.0-fx.1 && echo",
+        "emos-v0",
+        "emos-v",
+        "0.9.0-fx.1",
+        "v0.9.0-fx.1",
+        "",
+    ],
 }
 
 
@@ -93,10 +130,15 @@ REFUSED = {
 def test_the_guard_admits_every_tag_this_fork_cuts(workflow):
     pattern = re.compile(_pattern(workflow))
     for tag in ACCEPTED[workflow]:
+        assert _accepts(workflow, tag), (
+            f"{workflow} refuses {tag!r} at the grep the workflow runs."
+        )
         assert pattern.fullmatch(tag), (
-            f"{workflow} refuses {tag!r}. The suffix must not be enumerated: "
-            "this fork cuts -fx.N and upstream cuts -ea.N, and the guard is "
-            "about the character class, not about which suffixes exist today."
+            f"{workflow} refuses {tag!r}. This fork cuts -fx.N and upstream "
+            "cuts -ea.N: a guard that enumerates upstream's suffix refuses "
+            "every tag we make. Pin the character class, or \u2014 where a parser "
+            "downstream needs the suffix enumerated, as emos-release.yml's "
+            "does \u2014 add this fork's spelling to the list."
         )
 
 
@@ -104,6 +146,9 @@ def test_the_guard_admits_every_tag_this_fork_cuts(workflow):
 def test_the_guard_still_refuses_what_it_is_for(workflow):
     pattern = re.compile(_pattern(workflow))
     for tag in REFUSED[workflow]:
+        assert not _accepts(workflow, tag), (
+            f"{workflow} accepts {tag!r} at the grep the workflow runs."
+        )
         assert not pattern.fullmatch(tag), (
             f"{workflow} accepts {tag!r}, which reaches a shell in a later "
             "step. Widening the suffix must not widen the character class."

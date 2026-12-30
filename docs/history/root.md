@@ -132,6 +132,56 @@ The two halves version independently, so any pairing can occur in the field. Two
 
 ## Versioning / releases
 
+- **2026-12-29, releases become `YYYY.M.P` from 2027.1.0** (Wil). Controller
+  2.29, firmware 2.21 and emOS 0.12 were three unrelated numbers that told
+  nobody which went together or how old they were. Checked before deciding:
+  the released controllers from 2.15 to 2.29 and Home Assistant's
+  awesomeversion all order `2.x < 2027.1.0-ea.1 < 2027.1.0` with no code
+  change, so nothing in the field needs an update first. `-ea.N` stays because
+  those controllers cannot parse `b1`. Two faults found on the way
+  (2026-12-30): the tag checks accepted `v2027.13.0`, and accepted
+  `controller-v2027.1.0-ea.1`, one word short of the EA tag, so only
+  the add-on pin check stood between that slip and `:latest`; and a local firmware build made past an EA
+  tag (`-ea.1-5-gSHA`) was labelled `local-<timestamp>` on upload, since
+  `em_ota.extract_binary_version` knew only the form without `-ea.N`.
+- **2026-12-30, the fork does not follow it, and three tag guards had to be
+  re-decided one at a time.** The entry above is upstream's. This tree stays on
+  `X.Y.Z-fx.N`; the suffix is what keeps a fork tag from colliding with an
+  upstream one, and nobody has taken a decision to change the scheme here.
+  Upstream's narrowing arrived as a plain sync and would have refused every
+  tag this fork cuts, for the second time (the first is the firmware tag of
+  2026-10-12, in the same bullet list). What the three workflows now do, and
+  why they differ:
+  - `release.yml`, `controller-release.yml`: the character class, unchanged.
+    The major was never enumerated here, so a year major already passes.
+  - `emos-release.yml`: the suffix stays ENUMERATED, and `-fx.N` was ADDED
+    beside `-ea.N` rather than swapped in. It is the one tag with a second
+    consumer: `em_emos_update.version_key` has to ORDER it, and reads `-ea.N`
+    and nothing else — every other suffix is dropped and the tag sorts as the
+    GA of its number. A suffix this guard admits and that parser does not know
+    is not refused, it is mis-ordered, silently, in `choose_release`.
+  - **This workflow had been refusing every fork emOS tag since 2026-10-23**,
+    when upstream's emOS Early Access brought the `-ea.N` enumeration in, and
+    nothing said so for ten weeks, because the last emOS release was cut
+    2026-09-23 — a month before the line landed. `tests/test_release_tag_guard.py`
+    covered `release.yml` and `controller-release.yml` and not this one, which
+    is the whole lesson: the guard test was written the day a tag was refused,
+    about the two workflows that had been used, and the third was the one
+    waiting. It covers all three now, and runs the real `grep` rather than
+    Python's `re` (taken from upstream's own test, which this file replaced).
+  - **Declined**: upstream also matches the two controller prefixes apart, so
+    `controller-v…-ea.N` is refused at the tag rather than at the add-on pin
+    check. `tests/test_release_tag_guard.py` pins that every version
+    `cut-release.yml` accepts makes a `controller-v` tag the workflow admits,
+    and `-ea.N` is one of those; the clean fix is for `cut-release.yml` to
+    route an EA version to the `controller-ea-v` prefix, which is an issue,
+    not a change to make in a sync.
+  - `version_key` still sorts `emos-v0.10.0-fx.1` equal to `emos-v0.10`, and
+    `version.firmware_key` does the same for firmware. Both exist in this
+    tree. It has never mattered because fork and upstream numbers have not
+    collided in the ranges used; it is an ordering fix in the controller, with
+    an issue of its own.
+
 Device firmware, controller and emOS are versioned independently from the same repo:
 
 - **Device**: plain `v*` tags (e.g. `v2.7.6`) → `release.yml` → GitHub Release with the `server` binary asset. The tag is embedded in the binary and compared against `firmware_ver` by OTA — don't change this scheme. **Early Access firmware is `vX.Y.Z-ea.N`, published as a GitHub prerelease** (2026-09-26). Every GA controller since 2.22.0 skips prereleases, so EA firmware cannot reach the GA fleet; a GA controller build (plain `X.Y.Z`) also skips anything named `-ea.N` in case the flag is ever missing, and EA and dev controllers offer both (`version.offers_ea_firmware`, `choose_firmware_release`). "Update available" is `version.firmware_update`, by version rather than string: `2.17.0-ea.1 < 2.17.0-ea.2 < 2.17.0 < 2.17.0-3-g…`, so a device ahead of the offered release is never offered it (the string rule offered EA firmware a GA "downgrade"). A device version that is not a version at all (a timestamped dev build) keeps the old any-difference rule.

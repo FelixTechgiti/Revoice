@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.81.0-fx.1
+
+### Timer und Durchsage teilen sich jetzt den Lautsprecher
+
+**Eine Automation, die "dein Timer ist fertig" ansagt, hat den Gong bisher
+jedes Mal zerschnitten.** Die Durchsage prüfte nichts und wurde über das
+laufende Signal gelegt; das Echo meldete eine einzige Wiedergabe für beide,
+die Durchsage lief in ihre Notbremse, und der Ring blieb 8 bis 11 Sekunden
+stumm dahinter.
+
+Beide nehmen sich den Lautsprecher jetzt nacheinander: der Gong für jeden
+Ton, die Durchsage für ihre Länge. Eine Durchsage, die während eines Gongs
+ankommt, läuft danach, und der Ring klingelt anschließend weiter.
+
+### Stopp und Pause wirken sofort, auch mitten in einer Antwort
+
+Auf einem Echo, das Musik unter der Antwort leiser dreht, wurden Stopp und
+Pause bis zum Ende des Gesprächs aufgehoben, Rückfragen eingerechnet.
+Gemessen: 54 Sekunden. Beide wirken jetzt sofort, und Home Assistant zeigt
+nicht länger "spielt" für Musik, der gerade gesagt wurde, sie solle aufhören.
+Starten und Fortsetzen warten weiterhin bis zum Ende der Antwort.
+
+### Der Assistent traut einer halb geschriebenen Werkskopie nicht mehr
+
+Ein Steckplatz galt bisher an seinen ersten Bytes als Werksabbild. Eine Kopie,
+die ein Stromausfall abgeschnitten hat, ging damit als aufbewahrtes Original
+durch — und der nächste Durchlauf überschrieb das echte. Der Inhalt muss jetzt
+zur Prüfsumme in seinem eigenen Kopf passen; sonst gilt er als unvollständig,
+wird neu geschrieben und nie als Vorlage benutzt.
+
+Außerdem verschwindet der Abbrechen-Schritt, solange die Bootpartition
+geschrieben wird. Er hielt nur die Seite an; geschrieben wurde weiter.
+
+### Was dieses Release nicht allein kann
+
+Das neue WLAN vom Handy braucht Firmware 2.72.0-fx.1 und emOS 0.11.0-fx.1 auf
+dem Echo. Der Controller liefert dafür nur die Anleitung mit.
+
 ## 2.80.0-fx.1
 
 ### Achtzehn Wochen Upstream auf einmal: 391 Commits
@@ -14,7 +52,7 @@ Was du im Controller merkst:
 - **Zwei Wakewords pro Echo.** Unter Konfiguration → Wakeword lässt sich ein
   zweites wählen. Ein Modell, das gerade als zweites Wort dient, lässt sich
   nicht löschen.
-- **Das Dashboard ist durchgezogen neu gestaltet**: Abstände, Schriftgrössen,
+- **Das Dashboard ist durchgezogen neu gestaltet**: Abstände, Schriftgrößen,
   Radien und Farben kommen aus einem Satz Tokens, jedes Bedienelement ist mit
   der Tastatur erreichbar, und die Eingabefelder sind lesbar.
 - **Das Nachfragefenster von Home Assistant ist einstellbar**
@@ -24,7 +62,7 @@ Was du im Controller merkst:
 Drei Änderungen, die dir auffallen können:
 
 - **Music Assistant vor 2.10.7 spricht nicht mehr mit dem Sendspin-Client.**
-  Der Client sendet seit diesem Stand ausschliesslich die Formen der
+  Der Client sendet seit diesem Stand ausschließlich die Formen der
   Spezifikation. Wer Sendspin nutzt, aktualisiert Music Assistant mit.
 - **Der Medienspieler nimmt nur noch http- und https-Adressen**, und ffmpeg
   bekommt dieselbe Liste mit, damit eine Wiedergabeliste nichts anderes

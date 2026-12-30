@@ -87,13 +87,36 @@ jobs:
 
     steps:
       # The tag reaches a shell below, and git allows $ ( ) ; in a tag name.
-      # Every emOS tag ever cut matches this; anything else is refused before
-      # it can be interpolated anywhere. Same rule as release.yml.
+      #
+      # **This is the one tag guard where the suffix is enumerated, and the
+      # reason is a second consumer.** release.yml and controller-release.yml
+      # pin a character class, because the only thing downstream of them is a
+      # shell. Here `em_emos_update.version_key` also has to ORDER the tag,
+      # and it reads `-ea.N` and nothing else: every other suffix is dropped
+      # and the tag sorts as the GA of its number. So a suffix admitted here
+      # and unknown there is not refused, it is mis-ordered — silently, in
+      # `choose_release`. Enumerating is right; enumerating only upstream's
+      # spelling is not.
+      #
+      # It had been enumerated with `-ea.N` alone, arriving with upstream's
+      # emOS Early Access on 2026-10-23, and that refuses `-fx.N`, which is
+      # every emOS tag this fork has ever cut (`emos-v0.10.0-fx.1` and the
+      # nine before it). It has never fired only because no emOS release has
+      # been cut since: the last is 2026-09-23, a month before the line
+      # landed. Same shape as the firmware tag refused on 2026-10-12, waiting
+      # in the one workflow the guard test did not cover; it covers it now.
+      # Upstream narrowed it again on 2026-12-30 (0.x or a year major), which
+      # refuses `-fx.N` the same way. The fork's answer is to ADD its own
+      # spelling, never to swap the enumeration out. 0.x is the old numbering.
+      #
+      # `version_key` still sorts `emos-v0.10.0-fx.1` equal to upstream's
+      # `emos-v0.10`, which both exist here. See the issue; it is an ordering
+      # fix in the controller, not a widening of this line.
       - name: Refuse a malformed tag
         run: |
-          echo "$GITHUB_REF_NAME" | grep -Eq '^emos-v[0-9]+\.[0-9]+(\.[0-9]+)?(-ea\.[0-9]+)?$' || {
-            echo "::error::$GITHUB_REF_NAME is not emos-vX.Y or emos-vX.Y-ea.N"; exit 1; }
-      # Early Access emOS is emos-vX.Y-ea.N, published as a prerelease, which
+          echo "$GITHUB_REF_NAME" | grep -Eq '^emos-v[0-9]+\.[0-9]+(\.[0-9]+)?(-(ea|fx)\.[1-9][0-9]*)?$' || {
+            echo "::error::$GITHUB_REF_NAME is not emos-vX.Y[.Z] with an optional -ea.N or -fx.N"; exit 1; }
+      # Early Access emOS is emos-vYYYY.M.P-ea.N, published as a prerelease, which
       # GA controllers skip (em_emos_update.choose_release); EA and dev
       # controllers offer it to the wizard and as an update.
       - name: Channel

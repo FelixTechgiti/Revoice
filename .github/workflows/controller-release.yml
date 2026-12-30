@@ -1,7 +1,7 @@
 name: Controller Release (Docker image)
 
-# Controller releases are tagged controller-vX.Y.Z (device firmware keeps
-# plain vX.Y.Z — see release.yml). This builds the controller image and
+# Controller releases are tagged controller-vYYYY.M.P (device firmware is
+# plain vYYYY.M.P — see release.yml). This builds the controller image and
 # pushes it to GHCR as:
 #   ghcr.io/<owner>/revoice-controller:X.Y.Z
 #   ghcr.io/<owner>/revoice-controller:latest
@@ -24,8 +24,8 @@ name: Controller Release (Docker image)
 
 # Two channels, one publish path — the image is identical, only the tag and
 # the add-on directory whose pin is checked differ:
-#   controller-v2.20.0        -> :2.20.0 + :latest   (GA,  controller/)
-#   controller-ea-v2.20.0-ea.1 -> :2.20.0-ea.1        (EA, controller-ea/)
+#   controller-v2027.1.0         -> :2027.1.0 + :latest (GA,  controller/)
+#   controller-ea-v2027.1.0-ea.1 -> :2027.1.0-ea.1      (EA, controller-ea/)
 #
 # EA never moves :latest. That tag is what docker-compose.deploy.yml pulls,
 # so an EA build touching it would push a prerelease to every standalone
@@ -83,6 +83,18 @@ jobs:
           # therefore refuses `controller-vX.Y.Z-fx.N`, which is every tag this
           # fork cuts. See release.yml, where the same line refused a firmware
           # tag that had already been created.
+          #
+          # Upstream narrowed it again on 2026-12-30, to `2.N` or a year major
+          # for its move to YYYY.M.P. A year major already matches below,
+          # because the major is not enumerated here at all.
+          #
+          # Upstream's version also matches the two prefixes APART, so that
+          # `controller-v…-ea.N` — one word short of the EA tag — is refused
+          # here. Declined: `tests/test_release_tag_guard.py` pins that every
+          # version `cut-release.yml` accepts produces a `controller-v` tag
+          # this line admits, and `-ea.N` is one of them. What stops such a
+          # tag moving `:latest` is the add-on pin check further down, which
+          # is where upstream's own test says it is caught anyway.
           echo "$GITHUB_REF_NAME" | grep -Eq '^controller-(ea-)?v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || {
             echo "::error::$GITHUB_REF_NAME is not a controller version tag"; exit 1; }
           case "$GITHUB_REF_NAME" in

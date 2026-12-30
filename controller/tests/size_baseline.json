@@ -1,14 +1,14 @@
 {
  "files": {
-  "em_db.py": 3913,
-  "em_device.py": 1560,
+  "em_db.py": 3910,
+  "em_device.py": 1561,
   "em_esphome.py": 3579
  },
  "functions": {
   "em_barge_watcher.barge_watcher": 293,
-  "em_controller.handle_control": 754,
+  "em_controller.handle_control": 702,
   "em_db.record_device_stats": 206,
-  "em_device.Device.__init__": 450,
+  "em_device.Device.__init__": 451,
   "em_device_view.merge_device": 211,
   "em_esphome.RevoiceSatellite._handle_voice_event": 230,
   "em_esphome.RevoiceSatellite._stream_mic_audio": 386,
