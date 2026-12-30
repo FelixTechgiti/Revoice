@@ -24,10 +24,20 @@ change that only fails at the moment it finally matters.
 
 Two properties are checked, and the second is the one that would have caught
 the smaller half of the same bug. The subject must be the image the workflow
-pushes, and the owner must come from the lowercasing step rather than from
+pushes, and the owner must be the LOWERCASED one rather than
 `github.repository_owner`, which is the account's DISPLAY spelling
-(`FelixTechgiti`) — the exact hazard the comment three lines above that step
+(`FelixTechgiti`) — the exact hazard the comment above the lowercasing step
 describes.
+
+**Lowercased, not "from one named step".** This asserted
+`steps.owner.outputs.lc` literally until 2026-12-30, when the value had to
+become a job output: `publish` was reading a step defined in `build`, which
+resolves to the empty string, and the image name came out
+`ghcr.io//revoice-controller`. Pinning the MECHANISM made the guard go red
+for the fix. What matters is that the owner is folded to lower case
+somewhere; that it is folded exactly once, and in a place every job that
+needs it can see, is
+`test_workflow_pins.test_no_job_reads_a_step_output_from_another_job`.
 """
 
 import re
@@ -109,7 +119,13 @@ def test_the_attestation_takes_the_owner_from_the_lowercasing_step(workflow: str
         match = _IMAGE.fullmatch(subject)
         assert match, f"{workflow}: unreadable subject-name {subject!r}"
         owner = match.group(1)
-        assert owner == "steps.owner.outputs.lc", (
+        # Either shape of the same value: the step's own output where the
+        # attestation sits in the job that lowercases, and the job output
+        # where it does not. Anything else — above all
+        # `github.repository_owner` — is the display spelling.
+        ok = (owner == "steps.owner.outputs.lc"
+              or re.fullmatch(r"needs\.[A-Za-z0-9_-]+\.outputs\.owner", owner))
+        assert ok, (
             f"{workflow}: the attestation takes its owner from {owner!r}. "
             "github.repository_owner is the account's display spelling, which "
             "is what the lowercasing step exists to avoid."

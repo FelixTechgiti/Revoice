@@ -57,9 +57,28 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       sha: ${{ steps.version.outputs.sha }}
       apt: ${{ steps.version.outputs.apt }}
+      owner: ${{ steps.owner.outputs.lc }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # GHCR repository names must be lowercase, and github.repository_owner
+      # carries the owner's DISPLAY spelling. An owner with a capital in it
+      # fails at the push, after every layer has been built — and an owner
+      # who happens to be all-lowercase never sees it, which is why the
+      # unfolded expression survived as long as it did.
+      #
+      # It is a JOB OUTPUT rather than a step in each job that needs it, and
+      # that is the fix for how this came back: a `steps.owner.outputs.lc`
+      # written in `publish` against a step defined in `build` is not an
+      # error, it is the empty string — so the name came out
+      # `ghcr.io//revoice-controller`, which docker rejects as an invalid
+      # reference after both architectures have finished building. Both jobs
+      # already depend on `meta`, so there is one definition and neither can
+      # reference a step that is not theirs.
+      - name: Registry owner, lowercased
+        id: owner
+        run: echo "lc=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Version from the add-on pin
         id: version
@@ -100,15 +119,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # GHCR repository names must be lowercase, and github.repository_owner
-      # carries the owner's DISPLAY spelling. An owner with a capital in it
-      # fails at the push, after every layer has been built — and an owner
-      # who happens to be all-lowercase never sees it, which is why the
-      # unfolded expression survived as long as it did.
-      - name: Registry owner, lowercased
-        id: owner
-        run: echo "lc=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -128,7 +138,7 @@ jobs:
           build-args: |
             EM_CONTROLLER_VERSION=${{ needs.meta.outputs.version }}
             APT_SNAPSHOT=${{ needs.meta.outputs.apt }}
-          outputs: type=image,name=ghcr.io/${{ steps.owner.outputs.lc }}/revoice-controller,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=ghcr.io/${{ needs.meta.outputs.owner }}/revoice-controller,push-by-digest=true,name-canonical=true,push=true
           # A cache per architecture: one shared scope would have each job
           # overwrite the other's index.
           cache-from: type=gha,scope=controller-${{ matrix.arch }}
@@ -186,7 +196,7 @@ jobs:
       - name: Join both architectures under the sha- tag
         id: merge
         run: |
-          repo="ghcr.io/${{ steps.owner.outputs.lc }}/revoice-controller"
+          repo="ghcr.io/${{ needs.meta.outputs.owner }}/revoice-controller"
           for a in amd64 arm64; do
             [ -s "/tmp/digests/$a" ] || { echo "::error::no $a digest"; exit 1; }
           done
@@ -205,7 +215,7 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ghcr.io/${{ steps.owner.outputs.lc }}/revoice-controller
+          subject-name: ghcr.io/${{ needs.meta.outputs.owner }}/revoice-controller
           subject-digest: ${{ steps.merge.outputs.digest }}
           push-to-registry: true
 
@@ -219,7 +229,7 @@ jobs:
         run: |
           tools/ci/apt_install.sh qemu-user-static
           controller/tools/cpu_baseline_check.sh \
-            ghcr.io/${{ steps.owner.outputs.lc }}/revoice-controller@${{ steps.merge.outputs.digest }}
+            ghcr.io/${{ needs.meta.outputs.owner }}/revoice-controller@${{ steps.merge.outputs.digest }}
 
       # The arm64 half of the same image under a Cortex-A53 (Pi 3; the Pi 4's
       # A72 has the same ARMv8.0 set). Emulated on this x86 runner, about a
@@ -230,7 +240,7 @@ jobs:
       - name: CPU baseline (Cortex-A53, arm64)
         run: |
           controller/tools/cpu_baseline_check.sh \
-            ghcr.io/${{ steps.owner.outputs.lc }}/revoice-controller@${{ steps.merge.outputs.digest }} \
+            ghcr.io/${{ needs.meta.outputs.owner }}/revoice-controller@${{ steps.merge.outputs.digest }} \
             arm64
 
       # By digest, for the reason the release workflow documents: there is
@@ -245,7 +255,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: ghcr.io/${{ steps.owner.outputs.lc }}/revoice-controller@${{ steps.merge.outputs.digest }}
+          image-ref: ghcr.io/${{ needs.meta.outputs.owner }}/revoice-controller@${{ steps.merge.outputs.digest }}
           format: cyclonedx
           output: sbom-${{ needs.meta.outputs.sha }}.cdx.json
 
@@ -265,7 +275,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: ghcr.io/${{ steps.owner.outputs.lc }}/revoice-controller@${{ steps.merge.outputs.digest }}
+          image-ref: ghcr.io/${{ needs.meta.outputs.owner }}/revoice-controller@${{ steps.merge.outputs.digest }}
           format: table
           severity: HIGH,CRITICAL
           exit-code: '0'
