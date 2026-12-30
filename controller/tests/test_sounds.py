@@ -157,6 +157,11 @@ def test_the_bounds_sit_either_side_of_the_shipped_sound():
     """
     import em_timers
     import subprocess
+    # shutil.which first: a missing ffmpeg raises FileNotFoundError out of
+    # Popen, BEFORE any returncode exists to check — so the returncode guard
+    # below never ran on a machine without it. CI has no ffmpeg (the image
+    # does, which is what matters for the feature).
+    _ffmpeg_or_skip()
     out = subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
          "-i", em_timers.ALARM_SOUND_FILE, "-f", "s16le", "-acodec",
