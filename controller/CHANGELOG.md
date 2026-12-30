@@ -1,5 +1,64 @@
 # Changelog
 
+## 2.83.0-fx.1
+
+### Der Einrichtungsassistent spricht Deutsch
+
+**Das letzte große englische Fenster.** Beide Abläufe, beide
+Schritttabellen, der Ring-Leitfaden beim ersten Start und die
+Wiederherstellung nach einem fehlgeschlagenen Schritt.
+
+Die Schritttabellen waren dabei gar nicht gezählt: Die Prüfung, die
+unübersetzte Zeichenketten zählt, liest JSX-Text und angezeigte Attribute,
+und die Tabellen schreiben ihre Beschriftungen in ein Objektliteral. Das
+sind 20 Beschriftungen und 20 Beschreibungen — die linke Leiste und der Text
+über jedem Schritt, also die sichtbarste Schrift im Fenster.
+
+Der Ring-Leitfaden und der Hinweis auf `/init recovery` werden jetzt in
+beiden Sprachen geprüft, nicht nur auf Englisch. Wer vor dem Gerät sitzt,
+liest eine davon, und die falsche Reaktion auf einen roten Ring — das Echo
+vom Strom zu nehmen — ist das, was aus einem behebbaren Gerät einen Fall zum
+Gehäuseöffnen macht.
+
+### Stummschaltung überlebt ein Neuverbinden
+
+**Ein aus Home Assistant stumm geschaltetes Echo las sich nach jedem
+Neuverbinden als nicht stumm.** Mikrofon tatsächlich tot, rote Tasten-LED,
+Schalter in Home Assistant auf aus. Ausgelöst von jedem Controller-Neustart,
+jedem Add-on-Update und jedem Verbindungsabriss.
+
+Die Ursache: Mute erreichte den Controller nur als Änderung, und eine
+Änderung ist für einen Controller unsichtbar, der bei ihr nicht dabei war.
+Der Zustand reitet jetzt auf der Anmeldung des Geräts mit.
+
+**Dafür braucht es Firmware 2.74.0-fx.1 oder neuer.** Ältere Firmware sendet
+das Feld nicht; für sie bleibt alles, wie es war.
+
+### Anmeldefehler in der gewählten Sprache
+
+Die Anmeldeseite zeigte „Invalid username or password", egal welche Sprache
+eingestellt war. Übersetzt wird jetzt der Fehlercode auf der Seite; die API
+bleibt englisch.
+
+### Glossar
+
+`docs/glossary.md` sagte achtmal EchoMuse und keinmal Revoice. Der Eintrag
+zum alten Namen bleibt stehen und erklärt jetzt, was er ist.
+
+### Unter der Haube
+
+- Ein Fork-Release mit `-fx.N` sortiert über der GA-Version, auf der es
+  sitzt. Vorher waren `2.17.0` und `2.17.0-fx.1` gleichwertig, und welches
+  als neuer galt, entschied die Reihenfolge der Liste.
+- Die Arbeitsregeln dieses Forks stehen wieder in `CLAUDE.md`. Der
+  Upstream-Sync vom 2026-12-29 hatte sie in einer Konfliktauflösung
+  gelöscht, 570 Zeilen, ohne dass etwas rot wurde.
+- Die Endpoint-Workflows benennen das NDK, mit dem sie bauen, statt eine
+  leere Variable zu setzen.
+- Ein Test beweist, dass ein Gerät auf emOS seine eigene Bauvorlage sein
+  kann — die Eigenschaft, auf der eine Neuprovisionierung über das Netz
+  ruht.
+
 ## 2.82.0-fx.1
 
 ### Die Flottenansicht ist wieder da
