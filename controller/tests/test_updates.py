@@ -187,3 +187,44 @@ def test_track_order_is_stable_rather_than_alphabetical():
 def test_an_empty_fleet_is_zero_and_not_unknown():
     assert u.fleet_summary([]) == {"devices": 0, "unknown": 0, "total": 0,
                                    "tracks": []}
+
+
+# ─── -fx.N orders above the GA it is built on (#426) ──────────────────────
+#
+# The suffix was DROPPED by both parsers until 2026-12-30, so a fork release
+# compared EQUAL to upstream's release of the same number — and both forms
+# are in this tree, because the weekly sync brings upstream's tags in beside
+# ours. A tie is broken by list order, which is no order at all.
+#
+# It had never bitten: fork and upstream numbers have not collided in the
+# ranges actually used. A tie nobody has lost yet is still a tie, and
+# `emos-release.yml`'s guard enumerates `ea|fx` on the strength of this
+# parser knowing both.
+
+def test_a_fork_release_outranks_the_plain_release_of_its_number():
+    import em_emos_update as up
+    from version import firmware_key
+
+    assert up.version_key("emos-v0.10") < up.version_key("emos-v0.10.0-fx.1")
+    assert firmware_key("v2.17.0") < firmware_key("v2.17.0-fx.1")
+    assert firmware_key("v2.17.0-fx.1") < firmware_key("v2.17.0-fx.2")
+
+
+def test_the_whole_order_holds_end_to_end():
+    from version import firmware_key
+
+    ordered = ["v2.17.0-ea.1", "v2.17.0-ea.2", "v2.17.0", "v2.17.0-3-gabc",
+               "v2.17.0-fx.1", "v2.17.0-fx.2", "v2.18.0"]
+    keys = [firmware_key(v) for v in ordered]
+    assert all(a < b for a, b in zip(keys, keys[1:])), \
+        f"not monotonic: {list(zip(ordered, keys))}"
+
+
+def test_an_unreadable_fx_count_is_not_a_version():
+    """Same rule the `ea.` branch already follows: a suffix that looks like
+    ours and carries no number is refused, never silently taken as the GA."""
+    import em_emos_update as up
+    from version import firmware_key
+
+    assert firmware_key("v2.17.0-fx.x") is None
+    assert up.version_key("emos-v0.10-fx.x") is None

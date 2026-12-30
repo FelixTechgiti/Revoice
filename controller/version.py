@@ -123,10 +123,18 @@ def firmware_key(text: str) -> tuple | None:
     An ordering key for a firmware version, or None when it is not one (a
     timestamped dev build such as "20260926-1044-dev").
 
-      v2.17.0-ea.1  <  v2.17.0-ea.2  <  v2.17.0  <  v2.17.0-3-gabc1234
+      v2.17.0-ea.1 < v2.17.0-ea.2 < v2.17.0 < v2.17.0-fx.1 < v2.17.0-fx.2
 
-    The last is a build three commits past the tag (git describe), so it is
-    ahead of the release it was built from.
+    A build past a tag (git describe, `-3-gabc1234`) is ahead of the release
+    it was built from, and behind the next published one.
+
+    A fork release carries `-fx.N` and sits ABOVE the plain GA of the same
+    number: it is that release plus this fork's changes. Until 2026-12-30 the
+    suffix was DROPPED, so `v2.17.0` and `v2.17.0-fx.1` compared equal — a tie broken by
+    list order, in a tree where the weekly sync brings upstream's tags in
+    beside ours and both forms therefore exist. It had never bitten, because
+    fork and upstream numbers have not collided in the ranges used; a tie
+    nobody has lost yet is still a tie.
     """
     t = (text or "").strip().lstrip("v")
     parts = t.split("-")
@@ -141,10 +149,17 @@ def firmware_key(text: str) -> tuple | None:
             return None
         stage, ea = 0, int(n)
         rest = rest[1:]
+    fx = 0
+    if rest and rest[0].startswith("fx."):
+        n = rest[0][3:]
+        if not n.isdigit():
+            return None
+        fx = int(n)
+        rest = rest[1:]
     commits = 0
     if rest and rest[0].isdigit():
         commits = int(rest[0])
-    return (int(nums[0]), int(nums[1]), int(nums[2]), stage, ea, commits)
+    return (int(nums[0]), int(nums[1]), int(nums[2]), stage, ea, fx, commits)
 
 
 def firmware_is_ea(text: str) -> bool:
