@@ -22,6 +22,7 @@ import em_ota
 import em_pairing
 import em_releases
 import em_state
+import em_updates
 import em_volume
 from version import firmware_update as _firmware_update
 
@@ -144,6 +145,37 @@ def _health_json(boot: dict | None) -> dict | None:
         "wearDay":    boot.get("day"),
         "emmcPart":   " ".join(x for x in (boot.get("emmc_name"), boot.get("emmc_date")) if x) or None,
     }
+
+
+def _update_tracks(row, live) -> dict:
+    """Every per-device update track, folded into one answer (#255).
+
+    THREE answers per track, never a boolean: "nobody could read this" and
+    "nothing waiting" must not render alike, and an aggregate that collapses
+    them commits that error across the whole fleet at once.
+
+    Resolved HERE rather than in the dashboard, because the dashboard used to
+    compare firmware strings itself — a second rule in JavaScript, free to
+    disagree with the device's own Updates tab about the same device, which is
+    the shape that makes people stop trusting an indicator.
+
+    Live-then-stored for both `base_os` and `emos_ver`, the rule `baseOs` and
+    `emosVer` already follow: an offline device should not lose what is known
+    about it.
+
+    The 2026-12-29 sync moved this payload out of em_api and left the field
+    behind, so em_updates had no caller at all and the fleet list's update
+    marks vanished for a release. docs/history/controller.md has that one.
+    """
+    return em_updates.device_summary(em_updates.device_tracks(
+        firmware_ver=row["firmware_ver"],
+        firmware_latest=em_releases.firmware_version(),
+        base_os=(getattr(live, "base_os", None) if live else None)
+                or row["base_os"],
+        emos_ver=(getattr(live, "emos_ver", None) if live else None)
+                 or (row["emos_ver"] if "emos_ver" in row.keys() else None),
+        emos_latest=em_releases.emos_latest_version(),
+    ))
 
 
 def merge_device(row, boot: dict | None = None) -> dict:
@@ -336,6 +368,7 @@ def merge_device(row, boot: dict | None = None) -> dict:
         # can afford to ask for.
         "emosVer":          (getattr(live, "emos_ver", None) if live else None)
                             or (row["emos_ver"] if "emos_ver" in row.keys() else None),
+        "updates":          _update_tracks(row, live),
         "emosVersion":      row["emos_version"],
         "emosLatest":       em_releases.emos_latest_version() or None,
         "emosUpdateAvailable": em_emos_update.update_available(

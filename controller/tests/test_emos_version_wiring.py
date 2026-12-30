@@ -157,3 +157,52 @@ def test_the_badge_has_a_distinct_mark_for_unknown():
     badge = DASHBOARD.split("function updateBadge(")[1].split("\n}\n")[0]
     assert "u.state === 'unknown'" in badge
     assert "updatesUnreadable" in badge
+
+def test_the_devices_list_actually_carries_the_tracks():
+    """
+    Something must CALL em_updates. Every other test here covers the module,
+    the wire key or the dashboard's not re-deriving — and all of them passed
+    through the one release where nothing called it at all.
+
+    The 2026-12-29 sync moved the device payload out of em_api into
+    em_device_view and left the `updates` field behind. `/api/devices` then
+    carried no tracks, `updateBadge` returned null for every device, and the
+    fleet list said nothing about a waiting firmware or emOS update — #255,
+    undone, with a green suite. Reported from a running fleet on 2026-12-30
+    as emOS updates being findable only one device at a time.
+
+    So this asserts the CALL, not the module: that the payload has the key,
+    that its value comes from em_updates rather than from a second comparison
+    here, and that em_updates is imported where the payload is built.
+    """
+    import _sources
+
+    path, _ = _sources.find_def("merge_device")
+    src = _sources.code_only(_sources.source(path))
+    # code_only unparses, so the key comes back single-quoted.
+    assert "'updates':" in src, (
+        f"{path.name} serves no `updates` key — the fleet list has no way to "
+        "show that a device is behind")
+
+    tracks = _sources.code_only(_sources.def_source("_update_tracks"))
+    assert "em_updates.device_summary" in tracks and \
+           "em_updates.device_tracks" in tracks, (
+        "the tracks must come from em_updates, never from a comparison "
+        "written again here")
+
+    assert "import em_updates" in _sources.source(path), \
+        f"{path.name} does not import em_updates"
+
+
+def test_em_updates_is_not_dead_code():
+    """
+    A module nothing imports is a feature nothing runs. Cheap to assert and
+    it is the shape that went unnoticed for a release: the unit tests kept
+    em_updates green while the product had lost it.
+    """
+    import _sources
+
+    callers = [m.name for m in _sources.MODULES
+               if m.name != "em_updates.py"
+               and "em_updates" in _sources.code_only(_sources.source(m))]
+    assert callers, "no controller module imports em_updates"
