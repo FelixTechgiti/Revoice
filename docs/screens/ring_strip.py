@@ -91,7 +91,7 @@ def echo(colours, motion="", lit=""):
         on = key == lit
         face = "#b00000" if on else "#3a3a3a"
         edge = "#ff3b30" if on else "#4a4a4a"
-        glow = (f'<circle r="18" fill="#ff3b30" opacity="0.28"/>' if on else "")
+        glow = ('<circle r="18" fill="#ff3b30" opacity="0.28"/>' if on else "")
         out.append(f'<g transform="translate({x} {y})">{glow}'
                    f'<circle r="12.5" fill="{face}" stroke="{edge}"/>{g}</g>')
     if motion == "turn":
