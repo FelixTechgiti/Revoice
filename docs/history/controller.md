@@ -2633,6 +2633,62 @@ house, so rows survive with the SSID replaced and the selected network marked.
   but no WebUSB, and the ADB/fastboot steps need WebUSB. Chrome or Edge stay
   the only supported browsers; recheck when Firefox ships WebUSB.
 
+## The fleet view, and the release it was missing from
+
+**2026-12-30: the dashboard looked the way it had before the redesign, and
+the fleet list had stopped saying which Echoes were behind.** Reported in
+those two sentences by somebody using it, a day after 2.80.0-fx.1 went out.
+
+The 2026-12-29 sync resolved `App`'s render to upstream's card grid. That was
+a conscious resolution and it was recorded as #413 — the fork's components
+were still in the file, so the loss looked like layout, and reconstructing
+one render tree on top of another is the kind of hand-merge that produces a
+half-right page. What the issue got wrong was the SIZE of the loss, in two
+ways that only showed once somebody lived with it:
+
+- **`updateBadge` is called from `DeviceRow` and `DenseRow` and nowhere
+  else.** Orphan those two and the fleet list has no way to say that a
+  firmware or emOS update is waiting — the whole of #255, which exists
+  because emOS updates were invisible, invisible again. What was left was
+  the per-device Updates tab, one device at a time, which is where nobody
+  looks.
+- **`em_updates` had no caller at all.** The sync moved the device payload
+  out of `em_api` into `em_device_view.merge_device` and did not bring the
+  `updates` field, so `/api/devices` carried no tracks and the badge would
+  have returned null even with the rows back. Nothing failed: the module's
+  own tests, the wire-key test and the "the dashboard must not re-derive
+  this" test all passed throughout. None of them asked whether anything
+  called it.
+
+That second one is the lesson. **A test that a module is correct, a test
+that its key matches at both ends, and a test that nobody duplicates its
+rule are all compatible with the module being dead.** The missing assertion
+was the cheapest of the four: that the payload has the field, and that its
+value comes from `em_updates`. Both are in `test_emos_version_wiring.py`
+now, with one more that simply refuses to let `em_updates` have no importer.
+
+Restoring the view brought the rows, the situation sentence, the density
+switch and the sidebar back, and with them the wordmark whose "o" is the
+ring. The sync had put a plain `<h1>Revoice</h1>` in its place and left
+`Wordmark` defined and unrendered — the same shape as the login page's, in
+the same release (see the ingress section above, where the page shipped
+upstream's drawing with the fork's stylesheet).
+
+**What was NOT reverted is the styling.** The sync's design tokens, the
+keyboard-reachable controls, the settings panel and the role chip are all
+better than what the fork had, and the restored components are still on
+literal sizes (`design_scale_budget.json` carries their counts, and the
+ratchet lets a count fall but never rise). Converting them to the scale is
+the follow-up; a fleet view that reads correctly on old literals beats a
+half-converted one.
+
+**Two checks that would each have caught this, and the order matters.** The
+console-error walk in CI is clean on both layouts, because neither throws.
+What found it was a person looking at the page, and what confirmed the fix
+was the same thing: a controller booted locally against a seeded database,
+screenshotted in both densities. There is no assertion in this repository
+that the fleet list renders a row.
+
 ## Dashboard device state
 
 `deviceState()` in `dashboard.jsx` ranks pending / offline / muted / speaking /

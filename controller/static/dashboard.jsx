@@ -14593,8 +14593,11 @@ function App() {
       {/* Header */}
       <div className="em-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 'var(--space-18)' }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 'var(--space-7)' }}>
-          <h1 style={{ fontFamily: "var(--font-sans)", fontSize: 'var(--fs-3xl)', color: 'var(--text)', fontWeight: 600, letterSpacing: 'var(--tracking-tight)' }}>Revoice</h1>
-          <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-sm)', color: 'var(--muted)', letterSpacing: 'var(--tracking-label)', textTransform: 'uppercase' }}>Device Management</div>
+          {/* The ring is the "o". Spelling the name out in a heading beside a
+              separate icon is what this replaced; see controller/static/
+              favicon.svg. The 2026-12-29 sync put the heading back and left
+              Wordmark defined and unrendered. */}
+          <Wordmark size={26}/>
           {status?.controller_version && (
             /* Deliberately IN PLACE of the version rather than a banner beside
                it: this is the element that was lying, so it is the element
@@ -14614,6 +14617,13 @@ function App() {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-6)' }}>
           <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-sm)', color: 'var(--muted)' }}>{role}</div>
+          <LanguageToggle lang={lang} onChange={l => window.EM_I18N.set(l)}/>
+          {/* Beside the light/dark switch because it is the same kind of
+              choice: how this page is shown, not what it shows. `dense` is
+              already stored per browser — the sync dropped the switch and
+              kept the storage, so a reader who had chosen dense was stuck
+              with whatever they had last picked and no way back. */}
+          <DensityToggle dense={dense} onChange={setDense}/>
           <ThemeToggle/>
           <IconButton onClick={() => setShowSettings(true)} label="Settings">⚙</IconButton>
           {/* No sign-out on a Home Assistant session: HA owns it, so signing
@@ -14705,43 +14715,111 @@ function App() {
         </div>
       )}
 
-      {/* Summary.
-          Counted from `summary` (fleetSummary) rather than re-derived here.
-          Online is the same number either way; Updates is not — this tile
-          used to count `firmware_update` alone, which is #255: emOS updates
-          existed and this number could not see them, so a fleet with three
-          of them read as a fleet with nothing waiting. The server resolves
-          every track (em_updates) and fleetSummary only adds up what it was
-          handed.
-          Pending stays App's own: fleetSummary counts every unapproved row,
-          and a row the wizard made for a device that has not yet dialled in
-          is not asking for anything (#453). */}
-      <div className="em-summary" style={{ display: 'flex', gap: 'var(--space-5)', marginBottom: 'var(--space-18)' }}>
-        {[
-          ['Online', `${summary.online}/${summary.approved}`,
-            summary.online === summary.approved ? 'var(--ok)' : 'var(--warn)'],
-          ['Active', active, active > 0 ? 'var(--accent)' : 'var(--muted)'],
-          ['Updates', summary.updates, summary.updates > 0 ? 'var(--warn)' : 'var(--muted)'],
-          ['Pending', pending.length, pending.length > 0 ? 'var(--accent-hi)' : 'var(--muted)'],
-        ].map(([label, val, c]) => (
-          <div key={label} className="em-inset" style={{ flex: 1 }}>
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-2xs)', color: 'var(--lcd-dim)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-heading)', marginBottom: 'var(--space-3)' }}>{label}</div>
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-2xl)', color: c, lineHeight: 1, textShadow: `0 0 12px color-mix(in srgb, ${c} 40%, transparent)` }}>{val}</div>
-          </div>
-        ))}
-        {release && (
-          <div className="em-summary-release em-inset" style={{ flex: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-2xs)', color: 'var(--lcd-dim)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-heading)', marginBottom: 'var(--space-3)' }}>Latest Release</div>
-              <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-xl)', color: 'var(--lcd-green)', lineHeight: 1 }}>{release.version}</div>
+      {/* ── The fleet ──────────────────────────────────────────────────
+          Rows, not a grid of cards: fixed columns mean a column can be read
+          straight down the whole fleet, which is the thing side-by-side
+          cards cannot do. Beside them a sidebar with what is playing and the
+          firmware, and above them one sentence saying what is happening.
+
+          The 2026-12-29 upstream sync resolved this to upstream's card grid
+          and left every component below defined and unrendered (#413). What
+          went with them was not only the layout: `updateBadge` is called from
+          DeviceRow and DenseRow and nowhere else, so for one release the
+          fleet list said nothing about a waiting firmware or emOS update —
+          the whole of #255, visible only by opening each device in turn.
+          Reported as exactly that on 2026-12-30.
+
+          `fleetSummary` stays the server-computed one the sync repointed it
+          to. Situation reads `summary.updates`, which counts every track
+          em_updates resolved, rather than the string comparison the rows
+          once did for themselves. */}
+      <div className="em-fleet" style={{ display: 'grid',
+                    gridTemplateColumns: 'minmax(0,1fr) 340px',
+                    gap: 'var(--space-12)', alignItems: 'start' }}>
+
+        <div style={{ minWidth: 0 }}>
+
+          <Situation devices={devices} summary={summary} dense={dense}/>
+
+          {/* Waiting for you */}
+          {pending.length > 0 && (
+            <div style={{ marginTop: 'var(--space-12)' }}>
+              <div className="em-label" style={{ color: 'var(--warn)', marginBottom: 'var(--space-7)' }}>
+                {t('waitingForYou')} · {pending.length}
+              </div>
+              {pending.map(d => (
+                <PendingRow key={d.device_id} device={d}
+                            onClick={() => setSelected(d.device_id)}/>
+              ))}
             </div>
-            {/* Actions as ONE flex child, not three.
-                space-between distributes across every child it has, so with
-                the version block, the check button and the deploy button all
-                as siblings it spread them evenly over a double-width panel —
-                the buttons ended up marooned in the middle. Grouping them
-                leaves two children: version left, actions right. */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', flexShrink: 0 }}>
+          )}
+
+          {/* The fleet */}
+          {(approved.length > 0 || isAdmin) && (
+            <div style={{ marginTop: 'var(--space-12)' }}>
+              {approved.length > 0 && (
+                <div className="em-label" style={{ marginBottom: 'var(--space-7)' }}>
+                  {t('devices')} · {approved.length}
+                </div>
+              )}
+              {dense && approved.length > 0 && <DenseHead/>}
+              {approved.map(d => dense
+                ? <DenseRow key={d.device_id} device={d} release={release}
+                            onClick={() => setSelected(d.device_id)}/>
+                : <DeviceRow key={d.device_id} device={d} release={release}
+                             onClick={() => setSelected(d.device_id)}/>)}
+              {isAdmin && <AddDeviceRow onClick={() => setShowWizard(true)}/>}
+            </div>
+          )}
+
+          {devices.length === 0 && !loadError && !isAdmin && (
+            <div style={{ textAlign: 'center', padding: 'var(--space-30) 0', fontFamily: "var(--font-mono)", fontSize: 'var(--fs-base)', color: 'var(--muted)' }}>
+              {t('noDevicesYet')}
+            </div>
+          )}
+
+          {loadError && (
+            <div style={{ textAlign: 'center', padding: 'var(--space-30) 0', fontFamily: "var(--font-mono)", fontSize: 'var(--fs-base)', color: 'var(--error)' }}>{loadError}</div>
+          )}
+        </div>
+
+        {/* ── Sidebar ──
+            "Now playing" lists all four sources including the silent ones:
+            that nothing is on AirPlay is an answer. The firmware block is
+            where the two release buttons live, because they are about the
+            release the block names. */}
+        <aside className="em-side" style={{ borderLeft: '1px solid var(--line)',
+                      paddingLeft: 'var(--space-12)', minWidth: 0 }}>
+          <NowPlaying devices={devices}/>
+
+          <SidebarSection title={t('firmwareSection')}>
+            {release ? (
+              <>
+                <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-xl)',
+                              color: 'var(--text)', lineHeight: 1 }}>{release.version}</div>
+                <div style={{ fontFamily: "var(--font-sans)", fontSize: 'var(--fs-base)',
+                              color: 'var(--text2)', lineHeight: 1.6, marginTop: 'var(--space-5)',
+                              textWrap: 'pretty' }}>
+                  {summary.updates
+                    ? S().behindCount(summary.updates, summary.approved)
+                    : t('everyDeviceLatest')}
+                </div>
+                {/* Said SEPARATELY rather than folded into the sentence
+                    above, because it is a different claim: the sentence says
+                    how many devices are behind, and this says how many could
+                    not be asked. Adding them would turn "nobody looked" into
+                    "nothing to do" for anyone who read only the number. */}
+                {summary.updatesUnknown > 0 && (
+                  <div style={{ fontFamily: "var(--font-sans)", fontSize: 'var(--fs-base)',
+                                color: 'var(--muted)', lineHeight: 1.6, marginTop: 'var(--space-3)',
+                                textWrap: 'pretty' }}>
+                    {S().updatesUnknownCount(summary.updatesUnknown)}
+                  </div>
+                )}
+                {isAdmin && (
+                  <div style={{ display: 'flex', alignItems: 'center',
+                                gap: 'var(--space-3)', marginTop: 'var(--space-7)',
+                                flexWrap: 'wrap' }}>
             {isAdmin && (
               <IconButton accent busy={checkingRelease}
                 label={checkingRelease ? 'Checking for updates…' : 'Check for updates'}
@@ -14796,52 +14874,18 @@ function App() {
                 )}
               </>);
             })()}
-            </div>
-          </div>
-        )}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div style={{ fontFamily: "var(--font-sans)", fontSize: 'var(--fs-base)',
+                            color: 'var(--empty)' }}>
+                {t('noReleaseInfo')}
+              </div>
+            )}
+          </SidebarSection>
+        </aside>
       </div>
-
-      {/* Pending devices */}
-      {pending.length > 0 && (
-        <>
-          <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-xs)', color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-heading)', marginBottom: 'var(--space-7)' }}>
-            Pending Approval · {pending.length}
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(190px,1fr))', gap: 'var(--space-6)', marginBottom: 'var(--space-18)' }}>
-            {pending.map(d => <Card key={d.device_id} device={d} onClick={() => setSelected(d.device_id)}/>)}
-          </div>
-        </>
-      )}
-
-      {/* Device grid */}
-      {(approved.length > 0 || isAdmin) && (
-        <>
-          {approved.length > 0 && (
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: 'var(--fs-xs)', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-heading)', marginBottom: 'var(--space-7)' }}>
-              Devices · {approved.length}
-            </div>
-          )}
-          {/* gridAutoRows:1fr equalises every row to the tallest item, so the
-              provisioning tile is the same size as a device card instead of
-              collapsing to its own content when it wraps onto a row alone.
-              A matching height rather than a matching magic number — the card
-              can gain a row without this drifting. */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(190px,1fr))', gridAutoRows: '1fr', gap: 'var(--space-6)', marginBottom: 'var(--space-24)' }}>
-            {approved.map(d => <Card key={d.device_id} device={d} onClick={() => setSelected(d.device_id)}/>)}
-            {isAdmin && <AddDeviceTile onClick={() => setShowWizard(true)}/>}
-          </div>
-        </>
-      )}
-
-      {devices.length === 0 && !loadError && !isAdmin && (
-        <div style={{ textAlign: 'center', padding: 'var(--space-30) 0', fontFamily: "var(--font-mono)", fontSize: 'var(--fs-base)', color: 'var(--muted)' }}>
-          No devices yet — power on a Revoice device to see it appear here
-        </div>
-      )}
-
-      {loadError && (
-        <div style={{ textAlign: 'center', padding: 'var(--space-30) 0', fontFamily: "var(--font-mono)", fontSize: 'var(--fs-base)', color: 'var(--error)' }}>{loadError}</div>
-      )}
 
       {/* Provisioning wizard */}
       {showWizard && (
