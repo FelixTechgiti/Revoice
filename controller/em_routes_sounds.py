@@ -15,7 +15,7 @@ which is the property `em_timers` documents about the shipped sound and the
 reason a conversion at ring time was not an option: that path is in front of
 an alert whose whole job is to be prompt.
 
-Admin-only, all four. Anything that can change what an Echo plays unprompted
+Admin-only, every one. Anything that can change what an Echo plays unprompted
 in somebody's house is.
 """
 
@@ -28,10 +28,13 @@ import tempfile
 
 from aiohttp import web
 
+import em_alarm
 import em_auth as auth
 import em_db as db
 import em_http
+import em_playback
 import em_sounds
+import em_state
 import em_timers
 
 log = logging.getLogger("revoice.api")
@@ -42,6 +45,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/sounds/upload",      _post_sound_upload)
     app.router.add_get("/api/sounds/{file}",       _get_sound_file)
     app.router.add_delete("/api/sounds/{file}",    _delete_sound)
+    app.router.add_post("/api/devices/{id}/sounds/preview", _post_sound_preview)
 
 
 @auth.require_auth
@@ -193,6 +197,90 @@ async def _delete_sound(request: web.Request) -> web.Response:
         return em_http.error("delete_failed", str(e), 500)
     log.info(f"[api] Timer sound deleted: {name}")
     return em_http.ok({"deleted": name})
+
+
+@auth.require_admin
+async def _post_sound_preview(request: web.Request) -> web.Response:
+    """
+    POST /api/devices/{id}/sounds/preview  {"sound": "<file>" | ""}
+
+    Play one alert on one Echo, outside any timer. The browser preview
+    answers "is this the file I meant"; only the Echo answers "how does this
+    sound in that room at that volume", which is the question somebody is
+    really asking when they pick an alert for a device they are not standing
+    next to.
+
+    **It does not fall back.** `em_alarm.alarm_sound_path` sends a chosen
+    file that has gone to the shipped sound, which is right for a timer that
+    has finished and wrong here: a preview that quietly plays a different
+    file reports success about the one thing it was asked to verify. An
+    empty value is the shipped sound because that is what the config key
+    stores, and anything else must resolve or this answers 404.
+    """
+    device_id = request.match_info["id"]
+    live = em_state.live(device_id)
+    if live is None:
+        # Two different answers, and em_state's own docstring is why they
+        # are told apart here: a device inside the control-plane reconnect
+        # grace is present and unreachable, which is not the same statement
+        # as "there is no such Echo" (#354). `held` is the named escape
+        # hatch for reporting that state; nothing is sent to what it returns.
+        if em_state.held(device_id) is not None:
+            return em_http.error("link_down", _REFUSAL_TEXT["link_down"], 409)
+        return em_http.error("device_offline",
+                             "That Echo is not connected", 404)
+
+    body = await em_http.json_body(request)
+    if not isinstance(body, dict):
+        return em_http.error("invalid_json",
+                             "Request body must be a JSON object", 400)
+    value = str(body.get("sound") or "")
+    if value:
+        resolved = em_sounds.resolve(value)
+        if resolved is None:
+            return em_http.error("not_found", "No such sound", 404)
+        path, name = str(resolved), resolved.name
+    else:
+        path = em_timers.ALARM_SOUND_FILE
+        name = os.path.basename(path)
+
+    refusal = em_sounds.preview_refusal(
+        busy=live.is_busy(),
+        ringing=live.timer_alarm_ringing,
+        speaker_held=live.speaker_turn.locked(),
+    )
+    if refusal:
+        return em_http.error(refusal, _REFUSAL_TEXT[refusal], 409)
+
+    pcm, problem = await em_alarm.decode_sound(path)
+    if not pcm:
+        log.warning(f"[api] Preview of {name} on {device_id} refused: {problem}")
+        return em_http.error(
+            "invalid_sound",
+            f"This sound cannot be played: {problem}.", 409)
+
+    log.info(f"[api] Previewing {name} on {device_id}")
+    played = await em_playback.play_standalone(live, pcm)
+    return em_http.ok({
+        "file": name,
+        "seconds": round(em_sounds.duration_seconds(len(pcm)), 2),
+        # Whether it was heard to the end. False is not an error: something
+        # took the speaker mid-clip, or the link went down between the
+        # refusal check and the first frame, and the panel says so rather
+        # than claiming a preview that did not finish.
+        "played": played,
+    })
+
+
+# Why a preview was declined, in the words the panel shows. Keyed on
+# em_sounds.preview_refusal's codes so adding one there fails here loudly
+# rather than rendering an empty message.
+_REFUSAL_TEXT = {
+    "link_down":     "That Echo cannot be reached right now",
+    "alarm_ringing": "A timer is ringing on that Echo",
+    "speaker_busy":  "That Echo is already playing something",
+    "device_busy":   "That Echo is in a conversation or playing music",
+}
 
 
 def _devices_using(name: str) -> list[str]:

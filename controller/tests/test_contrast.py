@@ -100,7 +100,7 @@ TEXT_TOKENS = ["text", "text2", "muted", "accent", "ok", "warn", "error"]
 LABELS = [
     ("accent-tint", ["accent-hi", "accent"]),               # .em-pill--accent, .em-iconbtn--accent (hover too)
     ("on-error", ["error", "error-deep"]),                  # .em-pill--danger
-    ("text", ["surface", "border-soft"]),                   # .em-pill
+    ("pill-text", ["surface", "border-soft"]),              # .em-pill
 ]
 
 # Non-text: control edges (--field-line on inputs, --line on .em-pill), the
@@ -184,6 +184,32 @@ def _dark_surfaces(t: dict[str, str]) -> dict[str, tuple]:
     for i, stop in enumerate(re.findall(r"#[0-9a-fA-F]{6}", t["--notice-bg"] if "--notice-bg" in t else "")):
         out[f"notice-bg stop {i}"] = _rgb(stop)
     return out
+
+
+def test_a_plain_pill_keeps_the_page_themes_ink_inside_a_dark_surface():
+    """
+    The row above this rule redefines --text for a panel that is dark in
+    both themes. A plain .em-pill nested in one keeps its OWN light gradient
+    (--surface is not redefined there), so inheriting that --text put
+    near-white on cream: the alarm sound row's Play button was invisible in
+    the light theme, shipped in 2.84.0-fx.1 and found by looking at the page.
+
+    The LABELS table above had tested --text against the pill's gradient and
+    passed throughout, because it modelled the theme block and not the
+    override. So the guard is in two halves: the pill reads a token of its
+    own, and the override must not reach it.
+    """
+    html = HTML.read_text()
+    assert "color: var(--pill-text)" in html, (
+        "the plain pill must not take --text, which a dark surface redefines")
+    assert "--pill-text" not in _dark_rule(), (
+        "--pill-text is redefined for dark surfaces, which is the bug: a "
+        "pill paints its own background from --surface and that is not "
+        "redefined there")
+    for theme, t in THEMES.items():
+        assert t["--pill-text"].lower() == t["--text"].lower(), (
+            f"--pill-text ({theme}) has drifted from --text; it exists to "
+            "survive the dark-surface override, not to be a different ink")
 
 
 def test_the_dark_surface_rule_is_the_dark_theme():
