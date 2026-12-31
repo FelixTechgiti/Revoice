@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.85.2-fx.1
+
+### Eingabefelder sind in der hellen Darstellung wieder lesbar
+
+**Jedes Texteingabefeld der Oberfläche war bei hellem Thema praktisch
+unsichtbar** — heller Text auf fast weißem Grund, Kontrast 1.13:1. Ein
+getippter Wert las sich als leeres Kästchen. Bei dunklem Thema war alles in
+Ordnung, weshalb es lange niemandem auffiel.
+
+Ein Eingabefeld ist in dieser Oberfläche als dunkle Fläche gedacht, in
+beiden Darstellungen — so wie die kleinen Anzeigen daneben. Nur sein
+Hintergrund folgte dem Thema und wurde hell, während die Schriftfarbe
+dunkel blieb. Jetzt sieht das Feld in beiden Darstellungen gleich aus;
+gemessen 16.97:1 statt 1.13:1.
+
+Betroffen waren alle Felder, in die man etwas eintippt, sowie die
+Statuskachel eines Geräts und die leere Zeile des Verteilungsprotokolls.
+
 ## 2.85.1-fx.1
 
 ### Zwei Knöpfe, die nichts taten
